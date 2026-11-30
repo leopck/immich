@@ -379,7 +379,7 @@
         "x-immich-permission": "adminConfig.read",
         "x-immich-state": "Alpha"
       },
-      "put": {
+      "patch": {
         "description": "Update the system configuration with a new system configuration.",
         "operationId": "updateAdminConfig",
         "parameters": [],
@@ -424,15 +424,76 @@
         "x-immich-history": [
           {
             "state": "Added",
+            "version": "v4.0.0"
+          },
+          {
+            "state": "Stable",
+            "version": "v4.0.0"
+          }
+        ],
+        "x-immich-permission": "adminConfig.update",
+        "x-immich-state": "Stable"
+      },
+      "put": {
+        "deprecated": true,
+        "description": "Update the system configuration with a new system configuration.",
+        "operationId": "updateAdminConfigLegacy",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminConfigDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminConfigDto"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          },
+          {
+            "api_key": []
+          }
+        ],
+        "summary": "Update the system configuration",
+        "tags": [
+          "Config (admin)",
+          "Deprecated"
+        ],
+        "x-immich-admin-only": true,
+        "x-immich-history": [
+          {
+            "state": "Added",
             "version": "v3.2.0"
           },
           {
             "state": "Alpha",
             "version": "v3.2.0"
+          },
+          {
+            "state": "Deprecated",
+            "version": "v4.0.0"
           }
         ],
         "x-immich-permission": "adminConfig.update",
-        "x-immich-state": "Alpha"
+        "x-immich-state": "Deprecated"
       }
     },
     "/admin/config/defaults": {

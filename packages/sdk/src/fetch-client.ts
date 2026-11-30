@@ -4093,6 +4093,21 @@ export function updateAdminConfig({ adminConfigDto }: {
         data: AdminConfigDto;
     }>("/admin/config", oazapfts.json({
         ...opts,
+        method: "PATCH",
+        body: adminConfigDto
+    })));
+}
+/**
+ * Update the system configuration
+ */
+export function updateAdminConfigLegacy({ adminConfigDto }: {
+    adminConfigDto: AdminConfigDto;
+}, opts?: Oazapfts.RequestOpts) {
+    return oazapfts.ok(oazapfts.fetchJson<{
+        status: 200;
+        data: AdminConfigDto;
+    }>("/admin/config", oazapfts.json({
+        ...opts,
         method: "PUT",
         body: adminConfigDto
     })));

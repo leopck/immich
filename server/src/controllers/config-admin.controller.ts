@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Post, Put } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Patch, Post, Put } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Endpoint, HistoryBuilder } from 'src/decorators.js';
 import {
@@ -42,14 +42,25 @@ export class ConfigAdminController {
     return this.service.getAdminConfigDefaults();
   }
 
+  @Patch()
+  @Authenticated({ permission: Permission.AdminConfigUpdate, admin: true })
+  @Endpoint({
+    summary: 'Update the system configuration',
+    description: 'Update the system configuration with a new system configuration.',
+    history: new HistoryBuilder().added('v4.0.0').stable('v4.0.0'),
+  })
+  updateAdminConfig(@Body() dto: AdminConfigDto): Promise<AdminConfigDto> {
+    return this.service.updateAdminConfig(dto);
+  }
+
   @Put()
   @Authenticated({ permission: Permission.AdminConfigUpdate, admin: true })
   @Endpoint({
     summary: 'Update the system configuration',
     description: 'Update the system configuration with a new system configuration.',
-    history: new HistoryBuilder().added('v3.2.0').alpha('v3.2.0'),
+    history: new HistoryBuilder().added('v3.2.0').alpha('v3.2.0').deprecated('v4.0.0'),
   })
-  updateAdminConfig(@Body() dto: AdminConfigDto): Promise<AdminConfigDto> {
+  updateAdminConfigLegacy(@Body() dto: AdminConfigDto): Promise<AdminConfigDto> {
     return this.service.updateAdminConfig(dto);
   }
 
