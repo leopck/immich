@@ -53,6 +53,7 @@ void main() {
 
     await Store.put(StoreKey.serverEndpoint, 'http://test-server.com');
     await Store.put(StoreKey.deviceId, 'test-device-id');
+    registerFallbackValue(LocalAssetStub.image1);
   });
 
   setUp(() {
