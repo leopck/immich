@@ -193,6 +193,48 @@ describe(AssetUploadSessionService.name, () => {
       expect(mocks.assetUploadSession.create).not.toHaveBeenCalled();
     });
 
+    it('repairs and finalizes a recovered full session from its .part path', async () => {
+      const session = makeSession(auth, { offset: 5 });
+      const finalizing = makeSession(auth, {
+        offset: 5,
+        status: AssetUploadSessionDatabaseStatus.Finalizing,
+      });
+      const moved = makeSession(auth, {
+        offset: 5,
+        tempPath: uploadPath(auth.user.id),
+        status: AssetUploadSessionDatabaseStatus.Finalizing,
+      });
+      const completed = makeSession(auth, {
+        offset: 5,
+        tempPath: uploadPath(auth.user.id),
+        status: AssetUploadSessionDatabaseStatus.Completed,
+        assetId,
+      });
+      mocks.assetUploadSession.getByChecksum.mockResolvedValue(session);
+      mocks.assetUploadSession.getByOwner
+        .mockResolvedValueOnce(session)
+        .mockResolvedValueOnce(session)
+        .mockResolvedValue(completed);
+      mocks.assetUploadSession.claimFinalization.mockResolvedValue(finalizing);
+      mocks.assetUploadSession.updatePath.mockResolvedValue(moved);
+      mocks.assetUploadSession.complete.mockResolvedValue(completed);
+      mocks.storage.sha1.mockResolvedValue(checksum);
+      const uploadAsset = vi.spyOn(sut, 'uploadAsset').mockResolvedValue({ id: assetId, status: AssetMediaStatus.CREATED });
+
+      const result = await sut.create(auth, createDto());
+
+      expect(mocks.storage.rename).toHaveBeenCalledWith(session.tempPath, uploadPath(auth.user.id));
+      expect(mocks.assetUploadSession.updatePath).toHaveBeenCalledWith(sessionId, uploadPath(auth.user.id), undefined);
+      expect(uploadAsset).toHaveBeenCalledWith(
+        auth,
+        expect.any(Object),
+        expect.objectContaining({ originalPath: uploadPath(auth.user.id) }),
+        undefined,
+        { deleteFileOnError: false },
+      );
+      expect(result.response).toEqual(expect.objectContaining({ offset: 5, status: 'completed', assetId }));
+    });
+
     it('rejects attempts to replace immutable metadata', async () => {
       const session = makeSession(auth);
       mocks.assetUploadSession.getByChecksum.mockResolvedValue(session);

@@ -163,7 +163,7 @@ export class AssetUploadSessionRepository {
       .set({ tempPath })
       .where('id', '=', id)
       .returningAll()
-      .executeFirstOrThrow();
+      .executeTakeFirstOrThrow();
   }
 
   complete(id: string, assetId: string, duplicate: boolean, expiresAt: Date, connection: Kysely<DB> = this.db) {
