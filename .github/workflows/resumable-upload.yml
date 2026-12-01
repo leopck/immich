@@ -2,6 +2,8 @@ name: Resumable Upload Verification
 
 on:
   workflow_dispatch:
+  push:
+    branches: [feat/cloudflare-resumable-uploads]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
