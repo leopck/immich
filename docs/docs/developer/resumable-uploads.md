@@ -8,9 +8,9 @@ This fork adds resumable asset uploads for Android and iOS. It is designed for
 large transfers on unstable networks and reverse proxies with small request
 limits, including Cloudflare Free Tunnel.
 
-The existing multipart upload API remains available for small files and older
-clients. New mobile apps use this feature only when the matching server supports
-it. A missing session endpoint does not count as a network failure.
+The existing multipart upload API remains available for older clients and as a
+fallback. New mobile apps first try the resumable API for every file size.
+They fall back to the original endpoint when the server lacks session support.
 
 ## Protocol
 
@@ -98,8 +98,8 @@ still apply battery, connectivity, charging, and background-scheduling rules.
 The goal is durable progress across those interruptions, not an unconditional
 background network transfer.
 
-The feature covers the matching Android and iOS apps. Existing web, CLI, and
-small-file paths use the original upload endpoint.
+The feature covers the matching Android and iOS apps. Web and CLI keep the
+original endpoint. Mobile apps also use it when their server lacks session support.
 
 ## Verification
 

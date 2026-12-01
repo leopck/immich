@@ -64,8 +64,9 @@ Forward traffic to the custom server as usual. Cloudflare must allow the API's
 sends chunks sequentially. A complete asset no longer has to fit within one
 100 MB request.
 
-Small files and other clients continue using the original upload endpoint.
-Only matching Android and iOS apps use the resumable session API.
+Matching Android and iOS apps try the resumable path for every file size. If the
+server does not provide the session API, the apps use the original upload endpoint.
+Other clients, including web and CLI, continue using the original endpoint.
 
 ## Android
 
@@ -90,8 +91,9 @@ WorkManager schedules subsequent chunks with your chosen network constraints.
 
 ## iOS
 
-Build and sign from a Mac with an active Flutter setup and a recent Xcode:
-
+Build and sign from a Mac with an active Flutter setup and an Xcode SDK that
+supports the existing iOS 27.1 APIs. The public CI workflow uses Apple's `xcode-27`
+preview image:
 ```bash
 mise //mobile:checkout
 open mobile/ios/Runner.xcworkspace
