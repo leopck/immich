@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import type { Kysely } from 'kysely';
 import { Stats } from 'node:fs';
 import { Readable } from 'node:stream';
 import { AssetMediaStatus } from 'src/dtos/asset-media-response.dto.js';
@@ -6,6 +7,7 @@ import { AssetUploadSessionCreateDto, AssetUploadSessionEntity } from 'src/dtos/
 import { AuthDto } from 'src/dtos/auth.dto.js';
 import { AssetUploadSessionDatabaseStatus, AssetUploadSessionStatus, AssetVisibility, JobStatus } from 'src/enum.js';
 import { StorageEmptyStreamError, StorageWriteLimitError } from 'src/repositories/storage.repository.js';
+import type { DB } from 'src/schema/index.js';
 import { AssetUploadSessionService, UploadOffsetConflictException } from 'src/services/asset-upload-session.service.js';
 import { AssetFactory } from 'test/factories/asset.factory.js';
 import { AuthFactory } from 'test/factories/auth.factory.js';
@@ -18,6 +20,7 @@ const checksum = Buffer.from(checksumText, 'hex');
 const createdAt = new Date('2026-01-01T00:00:00Z');
 const modifiedAt = new Date('2026-01-02T00:00:00Z');
 const expiresAt = new Date(Date.now() + 60_000);
+const connection = {} as Kysely<DB>;
 
 const createDto = (overrides: Partial<AssetUploadSessionCreateDto> = {}) =>
   ({
@@ -71,8 +74,8 @@ describe(AssetUploadSessionService.name, () => {
   beforeEach(() => {
     auth = AuthFactory.create();
     ({ sut, mocks } = newTestService(AssetUploadSessionService));
-    mocks.assetUploadSession.withLock.mockImplementation((_key, callback) => callback(undefined!));
-    mocks.assetUploadSession.withFinalizationLock.mockImplementation((_key, callback) => callback(undefined!));
+    mocks.assetUploadSession.withLock.mockImplementation((_key, callback) => callback(connection));
+    mocks.assetUploadSession.withFinalizationLock.mockImplementation((_key, callback) => callback(connection));
     mocks.assetUploadSession.getExpired.mockResolvedValue([]);
     mocks.assetUploadSession.getPendingBytes.mockResolvedValue(0);
     mocks.assetUploadSession.getOwnerQuota.mockResolvedValue({ quotaSizeInBytes: null, quotaUsageInBytes: 0 });
@@ -147,6 +150,7 @@ describe(AssetUploadSessionService.name, () => {
           tempPath: `${uploadPath(auth.user.id)}.part`,
         }),
       );
+      expect(mocks.assetUploadSession.getByChecksum).toHaveBeenCalledWith(auth.user.id, checksum, null, connection);
       expect(mocks.storage.createFile).toHaveBeenCalledWith(`${uploadPath(auth.user.id)}.part`, Buffer.alloc(0));
     });
 
@@ -221,7 +225,7 @@ describe(AssetUploadSessionService.name, () => {
       const result = await sut.create(auth, createDto());
 
       expect(mocks.storage.rename).toHaveBeenCalledWith(session.tempPath, uploadPath(auth.user.id));
-      expect(mocks.assetUploadSession.updatePath).toHaveBeenCalledWith(sessionId, uploadPath(auth.user.id), undefined);
+      expect(mocks.assetUploadSession.updatePath).toHaveBeenCalledWith(sessionId, uploadPath(auth.user.id), connection);
       expect(uploadAsset).toHaveBeenCalledWith(
         auth,
         expect.any(Object),
@@ -243,8 +247,8 @@ describe(AssetUploadSessionService.name, () => {
     it('reserves the full declared size across other pending sessions and current usage', async () => {
       const limitedAuth = AuthFactory.create({ quotaUsageInBytes: 40, quotaSizeInBytes: 100 });
       ({ sut, mocks } = newTestService(AssetUploadSessionService));
-      mocks.assetUploadSession.withLock.mockImplementation((_key, callback) => callback(undefined!));
-      mocks.assetUploadSession.getExpired.mockResolvedValue([]);
+      mocks.assetUploadSession.withLock.mockImplementation((_key, callback) => callback(connection));
+      mocks.assetUploadSession.getByChecksum.mockResolvedValue(undefined);
       mocks.assetUploadSession.getPendingBytes.mockResolvedValue(55);
       mocks.assetUploadSession.getOwnerQuota.mockResolvedValue({ quotaSizeInBytes: 100, quotaUsageInBytes: 40 });
       await expect(sut.create(limitedAuth, createDto())).rejects.toThrow(BadRequestException);
@@ -254,7 +258,7 @@ describe(AssetUploadSessionService.name, () => {
     it('does not expose another owner or shared-link scope', async () => {
       mocks.assetUploadSession.getByOwner.mockResolvedValue(undefined);
       await expect(sut.recover(auth, sessionId)).rejects.toThrow(NotFoundException);
-      expect(mocks.assetUploadSession.getByOwner).toHaveBeenCalledWith(sessionId, auth.user.id, null);
+      expect(mocks.assetUploadSession.getByOwner).toHaveBeenCalledWith(sessionId, auth.user.id, null, connection);
     });
 
     it('rejects expired sessions during recovery', async () => {
@@ -292,7 +296,7 @@ describe(AssetUploadSessionService.name, () => {
         session.tempPath,
         expect.any(Date),
         false,
-        undefined,
+        connection,
       );
     });
 
@@ -381,6 +385,15 @@ describe(AssetUploadSessionService.name, () => {
     it('finalizes through the existing upload flow with duplicate and Live Photo metadata behavior', async () => {
       const session = makeSession(auth);
       arrangeAppend(session);
+      const finalizing = makeSession(auth, {
+        offset: 5,
+        tempPath: uploadPath(auth.user.id),
+        status: AssetUploadSessionDatabaseStatus.Finalizing,
+      });
+      mocks.assetUploadSession.getByOwner
+        .mockResolvedValueOnce(session)
+        .mockResolvedValueOnce(session)
+        .mockResolvedValue(finalizing);
       mocks.storage.sha1.mockResolvedValue(checksum);
       mocks.assetUploadSession.complete.mockResolvedValue(
         makeSession(auth, {
@@ -429,13 +442,22 @@ describe(AssetUploadSessionService.name, () => {
         assetId,
         false,
         expect.any(Date),
-        undefined,
+        connection,
       );
     });
 
     it('rejects quota overbooking using current usage and every reservation before finalization', async () => {
       const session = makeSession(auth);
       arrangeAppend(session);
+      const finalizing = makeSession(auth, {
+        offset: 5,
+        tempPath: uploadPath(auth.user.id),
+        status: AssetUploadSessionDatabaseStatus.Finalizing,
+      });
+      mocks.assetUploadSession.getByOwner
+        .mockResolvedValueOnce(session)
+        .mockResolvedValueOnce(session)
+        .mockResolvedValue(finalizing);
       mocks.storage.sha1.mockResolvedValue(checksum);
       mocks.assetUploadSession.getOwnerQuota.mockResolvedValue({ quotaSizeInBytes: 100, quotaUsageInBytes: 60 });
       mocks.assetUploadSession.getPendingBytes.mockResolvedValue(50);
@@ -447,6 +469,7 @@ describe(AssetUploadSessionService.name, () => {
 
       expect(uploadAsset).not.toHaveBeenCalled();
       expect(mocks.storage.unlink).not.toHaveBeenCalled();
+      expect(mocks.assetUploadSession.getPendingBytes).toHaveBeenCalledWith(auth.user.id, connection);
     });
 
     it('cleans a crash-abandoned finalizing session without retaining it as completed', async () => {
@@ -460,7 +483,7 @@ describe(AssetUploadSessionService.name, () => {
       await sut.cancel(auth, sessionId);
 
       expect(mocks.storage.unlink).toHaveBeenCalledWith(uploadPath(auth.user.id));
-      expect(mocks.assetUploadSession.delete).toHaveBeenCalledWith(sessionId);
+      expect(mocks.assetUploadSession.delete).toHaveBeenCalledWith(sessionId, connection);
     });
   });
 
@@ -470,7 +493,7 @@ describe(AssetUploadSessionService.name, () => {
       mocks.assetUploadSession.getByOwner.mockResolvedValue(session);
       await sut.cancel(auth, sessionId);
       expect(mocks.storage.unlink).toHaveBeenCalledWith(session.tempPath);
-      expect(mocks.assetUploadSession.delete).toHaveBeenCalledWith(sessionId);
+      expect(mocks.assetUploadSession.delete).toHaveBeenCalledWith(sessionId, connection);
     });
 
     it('cleans the renamed temporary file after a crash before the path update commits', async () => {
@@ -480,7 +503,7 @@ describe(AssetUploadSessionService.name, () => {
       await sut.cancel(auth, sessionId);
       expect(mocks.storage.unlink).toHaveBeenCalledWith(uploadPath(auth.user.id));
       expect(mocks.storage.unlink).not.toHaveBeenCalledWith(session.tempPath);
-      expect(mocks.assetUploadSession.delete).toHaveBeenCalledWith(sessionId);
+      expect(mocks.assetUploadSession.delete).toHaveBeenCalledWith(sessionId, connection);
     });
 
     it('keeps completed sessions recoverable and never deletes their assets on cancel', async () => {
@@ -509,7 +532,7 @@ describe(AssetUploadSessionService.name, () => {
       mocks.assetUploadSession.getByOwner.mockResolvedValue(session);
       await expect(sut.handleCleanup()).resolves.toBe(JobStatus.Success);
       expect(mocks.storage.unlink).toHaveBeenCalledWith(session.tempPath);
-      expect(mocks.assetUploadSession.delete).toHaveBeenCalledWith(sessionId);
+      expect(mocks.assetUploadSession.delete).toHaveBeenCalledWith(sessionId, connection);
     });
 
     it('removes expired completed recovery state without touching the completed asset', async () => {
@@ -524,7 +547,7 @@ describe(AssetUploadSessionService.name, () => {
       mocks.assetUploadSession.getByOwner.mockResolvedValue(session);
       await expect(sut.handleCleanup()).resolves.toBe(JobStatus.Success);
       expect(mocks.storage.unlink).not.toHaveBeenCalled();
-      expect(mocks.assetUploadSession.delete).toHaveBeenCalledWith(sessionId);
+      expect(mocks.assetUploadSession.delete).toHaveBeenCalledWith(sessionId, connection);
     });
   });
 });

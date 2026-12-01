@@ -186,14 +186,18 @@ describe(AssetUploadSessionController.name, () => {
     });
 
     it('rejects multipart and JSON request bodies', async () => {
-      for (const contentType of ['multipart/form-data', 'application/json']) {
-        const response = await request(ctx.getHttpServer())
-          .patch(`/assets/upload-session/${sessionId}`)
-          .set('Content-Type', contentType)
-          .set('Upload-Offset', '2')
-          .send('ignored');
-        expect(response.status).toBe(415);
-      }
+      const multipart = await request(ctx.getHttpServer())
+        .patch(`/assets/upload-session/${sessionId}`)
+        .set('Upload-Offset', '2')
+        .field('ignored', 'value');
+      expect(multipart.status).toBe(415);
+
+      const json = await request(ctx.getHttpServer())
+        .patch(`/assets/upload-session/${sessionId}`)
+        .set('Upload-Offset', '2')
+        .send({ ignored: true });
+      expect(json.status).toBe(415);
+
       expect(service.append).not.toHaveBeenCalled();
     });
   });

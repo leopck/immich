@@ -46,6 +46,7 @@ const ADMIN_ROUTES = new Set([
 /** Routes a shared link (`?key=`) is allowed to reach, i.e. `@Authenticated({ sharedLink: true })` */
 const SHARED_LINK_ROUTES = new Set([
   'DELETE assets/:id/video/stream/:sessionId',
+  'DELETE assets/upload-session/:sessionId',
   'GET albums/:id',
   'GET albums/:id/map-markers',
   'GET assets/:id',
@@ -55,10 +56,15 @@ const SHARED_LINK_ROUTES = new Set([
   'GET assets/:id/video/stream/:sessionId/:variantIndex/:filename',
   'GET assets/:id/video/stream/:sessionId/:variantIndex/playlist.m3u8',
   'GET assets/:id/video/stream/main.m3u8',
+  'GET assets/upload-session',
+  'GET assets/upload-session/:sessionId',
   'GET shared-links/me',
   'GET timeline/bucket',
   'GET timeline/buckets',
+  'HEAD assets/upload-session/:sessionId',
+  'PATCH assets/upload-session/:sessionId',
   'POST assets',
+  'POST assets/upload-session',
   'POST download/archive',
   'POST download/info',
   'POST search/metadata',

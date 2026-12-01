@@ -82,23 +82,6 @@ export class AssetUploadSessionController {
     return this.service.recoverByChecksum(auth, dto);
   }
 
-  @Get(':sessionId')
-  @Authenticated({ permission: Permission.AssetUpload, sharedLink: true })
-  @ApiOkResponse({ type: AssetUploadSessionResponseDto })
-  @Endpoint({
-    summary: 'Recover an upload session',
-    description: 'Returns the current state of a resumable upload session owned by this authentication scope.',
-    history: new HistoryBuilder().added('v2').beta('v2'),
-  })
-  recover(
-    @Auth() auth: AuthDto,
-    @Param() { sessionId }: AssetUploadSessionRouteDto,
-    @Res({ passthrough: true }) response: Response,
-  ) {
-    response.setHeader('Cache-Control', 'no-store');
-    return this.service.recover(auth, sessionId);
-  }
-
   @Head(':sessionId')
   @Authenticated({ permission: Permission.AssetUpload, sharedLink: true })
   @HttpCode(HttpStatus.NO_CONTENT)
@@ -117,6 +100,22 @@ export class AssetUploadSessionController {
       'Cache-Control': 'no-store',
     });
     response.status(HttpStatus.NO_CONTENT).send();
+  }
+  @Get(':sessionId')
+  @Authenticated({ permission: Permission.AssetUpload, sharedLink: true })
+  @ApiOkResponse({ type: AssetUploadSessionResponseDto })
+  @Endpoint({
+    summary: 'Recover an upload session',
+    description: 'Returns the current state of a resumable upload session owned by this authentication scope.',
+    history: new HistoryBuilder().added('v2').beta('v2'),
+  })
+  recover(
+    @Auth() auth: AuthDto,
+    @Param() { sessionId }: AssetUploadSessionRouteDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader('Cache-Control', 'no-store');
+    return this.service.recover(auth, sessionId);
   }
 
   @Patch(':sessionId')
