@@ -81,7 +81,7 @@ describe(AssetUploadSessionService.name, () => {
     mocks.storage.truncate.mockResolvedValue();
     mocks.storage.rename.mockResolvedValue();
     mocks.storage.createFile.mockResolvedValue();
-    mocks.assetRepository.getByChecksum.mockResolvedValue(undefined);
+    mocks.asset.getByChecksum.mockResolvedValue(undefined);
     mocks.assetUploadSession.getByChecksum.mockResolvedValue(undefined);
     mocks.assetUploadSession.getAssetByChecksum.mockResolvedValue(undefined);
     mocks.assetUploadSession.delete.mockResolvedValue(undefined);
@@ -151,9 +151,7 @@ describe(AssetUploadSessionService.name, () => {
     });
 
     it('returns an existing completed asset without creating another session', async () => {
-      mocks.assetRepository.getByChecksum.mockResolvedValue(
-        AssetFactory.create({ id: assetId, ownerId: auth.user.id }),
-      );
+      mocks.asset.getByChecksum.mockResolvedValue(AssetFactory.create({ id: assetId, ownerId: auth.user.id }));
       const dto = createDto({ livePhotoVideoId: undefined });
 
       const result = await sut.create(auth, dto);
@@ -173,13 +171,11 @@ describe(AssetUploadSessionService.name, () => {
 
     it('adds an existing duplicate to an upload-enabled shared link', async () => {
       const sharedAuth = AuthFactory.from().sharedLink({ allowUpload: true }).build();
-      mocks.assetRepository.getByChecksum.mockResolvedValue(
-        AssetFactory.create({ id: assetId, ownerId: sharedAuth.user.id }),
-      );
-      mocks.sharedLinkRepository.addAssets.mockResolvedValue([]);
+      mocks.asset.getByChecksum.mockResolvedValue(AssetFactory.create({ id: assetId, ownerId: sharedAuth.user.id }));
+      mocks.sharedLink.addAssets.mockResolvedValue([]);
       const result = await sut.create(sharedAuth, createDto());
       expect(result.response.status).toBe(AssetUploadSessionStatus.Duplicate);
-      expect(mocks.sharedLinkRepository.addAssets).toHaveBeenCalledWith(sharedAuth.sharedLink!.id, [assetId]);
+      expect(mocks.sharedLink.addAssets).toHaveBeenCalledWith(sharedAuth.sharedLink!.id, [assetId]);
     });
 
     it('recovers the scoped active session with its persisted offset', async () => {

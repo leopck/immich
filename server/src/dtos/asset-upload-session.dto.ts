@@ -1,7 +1,12 @@
 import { createZodDto } from '@immich/nestjs-standard-schema/zod';
 import z from 'zod';
 import { AssetMetadataUpsertItemSchema } from 'src/dtos/asset.dto.js';
-import { AssetUploadSessionDatabaseStatus, AssetUploadSessionStatusSchema, AssetVisibilitySchema } from 'src/enum.js';
+import {
+  AssetUploadSessionDatabaseStatus,
+  AssetUploadSessionStatusSchema,
+  AssetVisibility,
+  AssetVisibilitySchema,
+} from 'src/enum.js';
 import { isoDatetimeToDate } from 'src/validation.js';
 
 const checksum = z
@@ -60,7 +65,7 @@ export type AssetUploadSessionEntity = {
   fileModifiedAt: Date;
   isFavorite: boolean | null;
   duration: number | null;
-  visibility: AssetUploadSessionCreateDto['visibility'] | null;
+  visibility: AssetVisibility | null;
   livePhotoVideoId: string | null;
   metadata: Array<{ key: string; value: Record<string, unknown> }> | null;
   expiresAt: Date;

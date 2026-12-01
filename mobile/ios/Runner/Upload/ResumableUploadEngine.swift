@@ -4,7 +4,12 @@ final class ResumableUploadEngine: NSObject {
   static let backgroundSessionIdentifier = "app.alextran.immich.resumable-upload"
 
   static let shared: ResumableUploadEngine = {
-    let store = try! ResumableUploadTaskStore(appGroupIdentifier: APP_GROUP)
+    let store: ResumableUploadTaskStoring
+    do {
+      store = try ResumableUploadTaskStore(appGroupIdentifier: APP_GROUP)
+    } catch {
+      store = ResumableUploadUnavailableTaskStore(error: error)
+    }
     let configuration = URLSessionConfiguration.background(withIdentifier: backgroundSessionIdentifier)
     configuration.httpCookieStorage = URLSessionManager.cookieStorage
     configuration.httpShouldSetCookies = true
@@ -106,7 +111,7 @@ final class ResumableUploadEngine: NSObject {
         self.waiters[id, default: []].append(completion)
         if record.state == .completed || record.state == .unsupported {
           guard self.save(record) else { return }
-          self.completeWaiters(for: record)
+          self.completeWaitersOnce(for: record)
           self.onComplete?(record.result)
           return
         }
@@ -125,7 +130,7 @@ final class ResumableUploadEngine: NSObject {
         self.waiters[id, default: []].append(completion)
         guard self.save(record) else { return }
       }
-      self.emitProgress(records[id]?.result)
+      self.emitProgress(self.records[id]?.result)
       self.pump()
     }
   }
@@ -167,6 +172,7 @@ final class ResumableUploadEngine: NSObject {
         return
       }
 
+      self.waiters[clientTaskId, default: []].append(completion)
       record.state = .cancelled
       record.errorMessage = nil
       record.needsReconciliation = true
@@ -174,13 +180,9 @@ final class ResumableUploadEngine: NSObject {
         self.nativeTasks[taskIdentifier]?.cancel()
       }
       record.taskIdentifier = nil
-      guard self.save(record) else {
-        completion(self.records[clientTaskId]?.result ?? record.result)
-        return
-      }
+      guard self.save(record) else { return }
       self.store.removeChunk(clientTaskId: clientTaskId)
-      completion(record.result)
-      self.completeWaiters(for: record)
+      self.completeWaitersOnce(for: record)
       self.onComplete?(record.result)
       if self.activeTaskId != clientTaskId {
         self.pump()
@@ -511,10 +513,7 @@ final class ResumableUploadEngine: NSObject {
       nativeTasks[task.taskIdentifier] = task
       record.taskIdentifier = task.taskIdentifier
       record.needsReconciliation = true
-      guard save(record) else {
-        task.cancel()
-        return
-      }
+      guard save(record) else { return }
       emitProgress(record.result)
       task.resume()
     } catch {
@@ -660,7 +659,7 @@ final class ResumableUploadEngine: NSObject {
     }
     store.removeChunk(clientTaskId: id)
     guard save(record) else { return }
-    completeWaiters(for: record)
+    completeWaitersOnce(for: record)
     onComplete?(record.result)
     emitProgress(record.result)
     clearActive(id)
@@ -678,7 +677,7 @@ final class ResumableUploadEngine: NSObject {
     pump()
   }
 
-  private func completeWaiters(for record: ResumableUploadTaskRecord) {
+  private func completeWaitersOnce(for record: ResumableUploadTaskRecord) {
     let completions = waiters.removeValue(forKey: record.request.clientTaskId) ?? []
     for completion in completions {
       completion(record.result)
@@ -694,21 +693,41 @@ final class ResumableUploadEngine: NSObject {
       records[record.request.clientTaskId] = record
       return true
     } catch {
-      var failed = record
-      failed.state = .failed
-      failed.errorMessage = "Could not persist upload state: \(error.localizedDescription)"
-      failed.taskIdentifier = nil
-      failed.needsReconciliation = true
-      records[failed.request.clientTaskId] = failed
-      try? store.save(failed)
-      completeWaiters(for: failed)
-      onComplete?(failed.result)
-      if activeTaskId == failed.request.clientTaskId {
-        activeTaskId = nil
-      }
-      pump()
+      completePersistenceFailure(record, error: error)
       return false
     }
+  }
+
+  private func completePersistenceFailure(_ record: ResumableUploadTaskRecord, error: Error) {
+    let id = record.request.clientTaskId
+    let previousResult = records[id]?.result
+    let hasPendingWaiters = waiters[id]?.isEmpty == false
+    let nativeTask = nativeTasks.first { $0.value.taskDescription == id }?.value
+    var failed = record
+    failed.state = .failed
+    failed.errorMessage = "Could not persist upload state: \(error.localizedDescription)"
+    failed.taskIdentifier = nil
+    failed.needsReconciliation = true
+    records[id] = failed
+    try? store.save(failed)
+    completeWaitersOnce(for: failed)
+    if previousResult != failed.result || hasPendingWaiters {
+      onComplete?(failed.result)
+    }
+
+    if let nativeTask, activeTaskId == id {
+      nativeTask.cancel()
+    } else {
+      nativeTask?.cancel()
+      if activeTaskId == id {
+        activeTaskId = nil
+      }
+      if nativeTask == nil {
+        store.removeChunk(clientTaskId: id)
+      }
+      pump()
+    }
+    finishBackgroundEventsIfPossible()
   }
 
   private func emitProgress(_ result: ResumableUploadTaskResult?) {

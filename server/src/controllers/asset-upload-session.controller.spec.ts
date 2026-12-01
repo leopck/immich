@@ -2,6 +2,7 @@ import request from 'supertest';
 import { AssetUploadSessionController } from 'src/controllers/asset-upload-session.controller.js';
 import { AssetController } from 'src/controllers/asset.controller.js';
 import { controllers } from 'src/controllers/index.js';
+import { AssetMediaStatus } from 'src/dtos/asset-media-response.dto.js';
 import { AssetUploadSessionStatus } from 'src/enum.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import { AssetUploadSessionService, UploadOffsetConflictException } from 'src/services/asset-upload-session.service.js';

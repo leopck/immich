@@ -89,6 +89,33 @@ protocol ResumableUploadTaskStoring {
   func removeChunk(clientTaskId: String)
 }
 
+struct ResumableUploadUnavailableTaskStore: ResumableUploadTaskStoring {
+  let error: Error
+  let rootDirectory: URL
+
+  init(error: Error, fileManager: FileManager = .default) {
+    self.error = error
+    rootDirectory = fileManager.temporaryDirectory
+      .appendingPathComponent("immich-resumable-upload-unavailable", isDirectory: true)
+  }
+
+  func loadAll() throws -> [ResumableUploadTaskRecord] {
+    throw error
+  }
+
+  func save(_ record: ResumableUploadTaskRecord) throws {
+    throw error
+  }
+
+  func chunkURL(clientTaskId: String) -> URL {
+    rootDirectory.appendingPathComponent("\(clientTaskId.hashValue).chunk")
+  }
+
+  func removeChunk(clientTaskId: String) {
+    try? FileManager.default.removeItem(at: chunkURL(clientTaskId: clientTaskId))
+  }
+}
+
 struct ResumableUploadTaskStore {
   let rootDirectory: URL
   private let fileManager: FileManager
@@ -227,7 +254,6 @@ struct ResumableUploadFileSlicer {
     let source = try FileHandle(forReadingFrom: URL(fileURLWithPath: request.filePath))
     let output = try FileHandle(forWritingTo: destination)
     do {
-      try output.setFileProtection(.completeUntilFirstUserAuthentication)
       try source.seek(toOffset: UInt64(offset))
       var remaining = length
       while remaining > 0 {
@@ -241,6 +267,10 @@ struct ResumableUploadFileSlicer {
       try output.synchronize()
       try output.close()
       try source.close()
+      try fileManager.setAttributes(
+        [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+        ofItemAtPath: destination.path
+      )
     } catch {
       try? output.close()
       try? source.close()
