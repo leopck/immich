@@ -88,7 +88,7 @@ class UploadRepository {
           requiresWifi: requiresWifi,
         );
         if (result.state == ResumableUploadState.unsupported) {
-          return _uploadMultipart(
+          return await _uploadMultipart(
             file: file,
             originalFileName: originalFileName,
             fields: fields,

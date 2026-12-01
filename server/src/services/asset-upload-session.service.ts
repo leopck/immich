@@ -10,6 +10,7 @@ import { isEqual } from 'lodash-es';
 import { Readable } from 'node:stream';
 import sanitize from 'sanitize-filename';
 import { StorageCore } from 'src/cores/storage.core.js';
+import { OnJob } from 'src/decorators.js';
 import { AssetMediaResponseDto, AssetMediaStatus } from 'src/dtos/asset-media-response.dto.js';
 import {
   AssetUploadSessionCreateDto,

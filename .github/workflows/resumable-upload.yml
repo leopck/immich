@@ -28,10 +28,11 @@ jobs:
       - name: Run server unit checks
         run: mise //server:ci-unit
       - name: Regenerate OpenAPI clients
+        id: generate-api
+        if: ${{ !cancelled() }}
         run: mise //:open-api
       - name: Archive generated API files
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ steps.generate-api.outcome == 'success' }}
         with:
           name: generated-resumable-upload-api
           path: |
@@ -113,6 +114,8 @@ jobs:
         run: mise //mobile:analyze:dart
       - name: Run mobile unit tests
         run: mise //mobile:test
+      - name: Check Dart formatting
+        run: mise //mobile:format
       - name: Build the debug application and instrumentation tests
         working-directory: ./mobile
         run: |

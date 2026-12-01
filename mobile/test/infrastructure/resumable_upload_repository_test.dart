@@ -11,9 +11,9 @@ import 'package:immich_mobile/domain/models/settings_key.dart';
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/services/store.service.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
+import 'package:immich_mobile/infrastructure/repositories/resumable_upload.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/store.repository.dart';
-import 'package:immich_mobile/infrastructure/repositories/resumable_upload.repository.dart';
 import 'package:immich_mobile/platform/resumable_upload_api.g.dart';
 import 'package:mocktail/mocktail.dart';
 
@@ -321,7 +321,7 @@ void main() {
   test(
     'propagates native failures without converting them to unsupported',
     () async {
-      final failure = const SocketException('connection failed');
+      const failure = SocketException('connection failed');
       when(() => api.upload(any())).thenAnswer((_) async => throw failure);
 
       await expectLater(upload(), throwsA(same(failure)));
