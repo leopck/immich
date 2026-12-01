@@ -33,6 +33,7 @@ jobs:
         run: mise //:open-api
       - name: Archive generated API files
         if: ${{ steps.generate-api.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: generated-resumable-upload-api
           path: |
