@@ -110,16 +110,13 @@ class BackgroundUploadService {
   final Logger _logger = Logger('BackgroundUploadService');
   final ForegroundUploadService _foregroundUploadService;
 
-  final StreamController<TaskStatusUpdate> _taskStatusController =
-      StreamController<TaskStatusUpdate>.broadcast();
-  final StreamController<TaskProgressUpdate> _taskProgressController =
-      StreamController<TaskProgressUpdate>.broadcast();
+  final StreamController<TaskStatusUpdate> _taskStatusController = StreamController<TaskStatusUpdate>.broadcast();
+  final StreamController<TaskProgressUpdate> _taskProgressController = StreamController<TaskProgressUpdate>.broadcast();
 
   // ignore: unused-code
   Stream<TaskStatusUpdate> get taskStatusStream => _taskStatusController.stream;
   // ignore: unused-code
-  Stream<TaskProgressUpdate> get taskProgressStream =>
-      _taskProgressController.stream;
+  Stream<TaskProgressUpdate> get taskProgressStream => _taskProgressController.stream;
 
   bool shouldAbortQueuingTasks = false;
   Completer<void>? _resumableCancelToken;
@@ -166,15 +163,11 @@ class BackgroundUploadService {
 
     final candidates = await _backupRepository.getCandidates(userId);
     if (candidates.isEmpty) {
-      _logger.info(
-        "No new backup candidates found, finishing background upload",
-      );
+      _logger.info("No new backup candidates found, finishing background upload");
       return;
     }
 
-    _logger.info(
-      "Found ${candidates.length} backup candidates for background tasks",
-    );
+    _logger.info("Found ${candidates.length} backup candidates for background tasks");
 
     const batchSize = 100;
     final batch = candidates.take(batchSize).toList();
@@ -182,8 +175,7 @@ class BackgroundUploadService {
 
     for (final asset in batch) {
       if (await _requiresResumableUpload(asset)) {
-        if (!shouldAbortQueuingTasks &&
-            _resumableCancelToken?.isCompleted == false) {
+        if (!shouldAbortQueuingTasks && _resumableCancelToken?.isCompleted == false) {
           await _foregroundUploadService.uploadSingleAsset(
             asset,
             _resumableCancelToken,
@@ -264,17 +256,12 @@ class BackgroundUploadService {
       }
       final response = jsonDecode(update.responseBody!);
 
-      final localAsset = await _localAssetRepository.getById(
-        metadata.localAssetId,
-      );
+      final localAsset = await _localAssetRepository.getById(metadata.localAssetId);
       if (localAsset == null) {
         return;
       }
 
-      final uploadTask = await getLivePhotoUploadTask(
-        localAsset,
-        response['id'] as String,
-      );
+      final uploadTask = await getLivePhotoUploadTask(localAsset, response['id'] as String);
 
       if (uploadTask == null) {
         return;
@@ -288,9 +275,7 @@ class BackgroundUploadService {
 
   Future<void> _stackEditedAsset(TaskStatusUpdate update) async {
     try {
-      if (update.task.metaData.isEmpty ||
-          update.responseBody == null ||
-          update.responseBody!.isEmpty) {
+      if (update.task.metaData.isEmpty || update.responseBody == null || update.responseBody!.isEmpty) {
         return;
       }
 
@@ -311,11 +296,7 @@ class BackgroundUploadService {
   }
 
   @visibleForTesting
-  Future<UploadTask?> getUploadTask(
-    LocalAsset asset, {
-    String group = kBackupGroup,
-    int? priority,
-  }) async {
+  Future<UploadTask?> getUploadTask(LocalAsset asset, {String group = kBackupGroup, int? priority}) async {
     final entity = await _storageRepository.getAssetEntityForAsset(asset);
     if (entity == null) {
       _logger.warning("Asset entity not found for ${asset.id} - ${asset.name}");
@@ -338,23 +319,16 @@ class BackgroundUploadService {
     }
 
     if (file == null) {
-      _logger.warning(
-        "Failed to get file for asset ${asset.id} - ${asset.name}",
-      );
+      _logger.warning("Failed to get file for asset ${asset.id} - ${asset.name}");
       return null;
     }
 
-    final fileName =
-        await _assetMediaRepository.getOriginalFilename(asset.id) ?? asset.name;
+    final fileName = await _assetMediaRepository.getOriginalFilename(asset.id) ?? asset.name;
     // Some apps (e.g. DJI/Fusion) return names without an extension; fall back to the asset name for those.
-    final extension = p.extension(file.path).isNotEmpty
-        ? p.extension(file.path)
-        : p.extension(asset.name);
+    final extension = p.extension(file.path).isNotEmpty ? p.extension(file.path) : p.extension(asset.name);
     final originalFileName = p.setExtension(fileName, extension);
     if (await _backupRepository.markIfUnsupported(asset.id, extension)) {
-      _logger.info(
-        "Skipping ${asset.id}, the server does not accept $originalFileName",
-      );
+      _logger.info("Skipping ${asset.id}, the server does not accept $originalFileName");
       return null;
     }
 
@@ -379,23 +353,16 @@ class BackgroundUploadService {
       isFavorite: asset.isFavorite,
       requiresWiFi: requiresWiFi,
       // Visibility hidden on upload to prevent the server from running regular jobs on the live photo asset
-      fields: entity.isLivePhoto
-          ? {'visibility': api.AssetVisibility.hidden.toString()}
-          : null,
+      fields: entity.isLivePhoto ? {'visibility': api.AssetVisibility.hidden.toString()} : null,
       cloudId: entity.isLivePhoto ? null : asset.cloudId,
-      adjustmentTime: entity.isLivePhoto
-          ? null
-          : asset.adjustmentTime?.toIso8601String(),
+      adjustmentTime: entity.isLivePhoto ? null : asset.adjustmentTime?.toIso8601String(),
       latitude: entity.isLivePhoto ? null : asset.latitude?.toString(),
       longitude: entity.isLivePhoto ? null : asset.longitude?.toString(),
     );
   }
 
   @visibleForTesting
-  Future<UploadTask?> getLivePhotoUploadTask(
-    LocalAsset asset,
-    String livePhotoVideoId,
-  ) async {
+  Future<UploadTask?> getLivePhotoUploadTask(LocalAsset asset, String livePhotoVideoId) async {
     final entity = await _storageRepository.getAssetEntityForAsset(asset);
     if (entity == null) {
       return null;
@@ -409,8 +376,7 @@ class BackgroundUploadService {
     final fields = {'livePhotoVideoId': livePhotoVideoId};
 
     final requiresWiFi = _shouldRequireWiFi(asset);
-    final originalFileName =
-        await _assetMediaRepository.getOriginalFilename(asset.id) ?? asset.name;
+    final originalFileName = await _assetMediaRepository.getOriginalFilename(asset.id) ?? asset.name;
 
     return buildUploadTask(
       file,
@@ -453,9 +419,7 @@ class BackgroundUploadService {
       return false;
     }
     final primaryFile = await _storageRepository.getFileForAsset(asset.id);
-    final motionFile = entity.isLivePhoto
-        ? await _storageRepository.getMotionFileForAsset(asset)
-        : null;
+    final motionFile = entity.isLivePhoto ? await _storageRepository.getMotionFileForAsset(asset) : null;
     return (await primaryFile?.length() ?? 0) > 50 * 1024 * 1024 ||
         (await motionFile?.length() ?? 0) > 50 * 1024 * 1024;
   }
@@ -481,9 +445,7 @@ class BackgroundUploadService {
     final url = Uri.parse('$serverEndpoint/assets').toString();
     final headers = ApiService.getRequestHeaders();
     final deviceId = Store.get(StoreKey.deviceId);
-    final (baseDirectory, directory, filename) = await Task.split(
-      filePath: file.path,
-    );
+    final (baseDirectory, directory, filename) = await Task.split(filePath: file.path);
     final fieldsMap = {
       'filename': originalFileName ?? filename,
       // deviceAssetId/deviceId required by server v2.7.5 and below (drop in v4.0 per #27818).

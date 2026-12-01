@@ -149,6 +149,7 @@ describe(AssetUploadSessionService.name, () => {
           metadata: [{ key: 'mobileApp', value: { iCloudId: 'photo' } }],
           tempPath: `${uploadPath(auth.user.id)}.part`,
         }),
+        connection,
       );
       expect(mocks.assetUploadSession.getByChecksum).toHaveBeenCalledWith(auth.user.id, checksum, null, connection);
       expect(mocks.storage.createFile).toHaveBeenCalledWith(`${uploadPath(auth.user.id)}.part`, Buffer.alloc(0));
@@ -248,6 +249,7 @@ describe(AssetUploadSessionService.name, () => {
       const limitedAuth = AuthFactory.create({ quotaUsageInBytes: 40, quotaSizeInBytes: 100 });
       ({ sut, mocks } = newTestService(AssetUploadSessionService));
       mocks.assetUploadSession.withLock.mockImplementation((_key, callback) => callback(connection));
+      mocks.assetUploadSession.getExpired.mockResolvedValue([]);
       mocks.assetUploadSession.getByChecksum.mockResolvedValue(undefined);
       mocks.assetUploadSession.getPendingBytes.mockResolvedValue(55);
       mocks.assetUploadSession.getOwnerQuota.mockResolvedValue({ quotaSizeInBytes: 100, quotaUsageInBytes: 40 });

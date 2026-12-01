@@ -52,7 +52,7 @@ internal class ResumableUploadScheduler(context: Context) : ResumableUploadWorkS
       ?: return false
     val networkType = if (requiresWifi) NetworkType.UNMETERED else NetworkType.CONNECTED
     if (workInfo.state != WorkInfo.State.RUNNING && workInfo.constraints.requiredNetworkType != networkType) {
-      workManager.updateWork(workRequest(clientTaskId, requiresWifi, workInfo.id)).result.get()
+      workManager.updateWork(workRequest(clientTaskId, requiresWifi, workInfo.id))
     }
     return true
   }
@@ -198,14 +198,14 @@ internal class ResumableUploadCoordinator(
     mainHandler.post {
       val apis = synchronized(eventsLock) { eventApis.toList() }
       if (result.state.isTerminal) {
-        apis.forEach { it.onComplete(result.toPigeonResult()) }
+        apis.forEach { it.onComplete(result.toPigeonResult()) {} }
         val callbacks = synchronized(waitersLock) {
           waiters.remove(result.clientTaskId).orEmpty()
         }
         val pigeonResult = result.toPigeonResult()
         callbacks.forEach { callback -> callback(Result.success(pigeonResult)) }
       } else {
-        apis.forEach { it.onProgress(result.toProgress()) }
+        apis.forEach { it.onProgress(result.toProgress()) {} }
       }
     }
   }

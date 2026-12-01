@@ -23,8 +23,7 @@ class UploadRepository {
   void Function(TaskProgressUpdate)? onTaskProgress;
 
   UploadRepository({ResumableUploadRepository? resumableUploadRepository})
-    : _resumableUploadRepository =
-          resumableUploadRepository ?? ResumableUploadRepository() {
+    : _resumableUploadRepository = resumableUploadRepository ?? ResumableUploadRepository() {
     FileDownloader().registerCallbacks(
       group: kBackupGroup,
       taskStatusCallback: (update) => onUploadStatus?.call(update),
@@ -98,17 +97,13 @@ class UploadRepository {
             httpClient: httpClient,
           );
         }
-        if (result.state == ResumableUploadState.completed &&
-            result.assetId != null) {
+        if (result.state == ResumableUploadState.completed && result.assetId != null) {
           return UploadResult.success(remoteAssetId: result.assetId!);
         }
         if (result.state == ResumableUploadState.cancelled) {
           return UploadResult.cancelled();
         }
-        return UploadResult.error(
-          errorMessage:
-              result.errorMessage ?? 'Resumable upload did not complete',
-        );
+        return UploadResult.error(errorMessage: result.errorMessage ?? 'Resumable upload did not complete');
       } on MissingPluginException {
         return _uploadMultipart(
           file: file,
@@ -120,17 +115,8 @@ class UploadRepository {
           httpClient: httpClient,
         );
       } catch (error, stackTrace) {
-        logger.warning(
-          'Resumable upload $logContext failed',
-          error,
-          stackTrace,
-        );
-        return UploadResult(
-          isSuccess: false,
-          isCancelled: false,
-          errorMessage: error.toString(),
-          error: error,
-        );
+        logger.warning('Resumable upload $logContext failed', error, stackTrace);
+        return UploadResult(isSuccess: false, isCancelled: false, errorMessage: error.toString(), error: error);
       }
     }
 
@@ -164,14 +150,7 @@ class UploadRepository {
         onProgress: onProgress,
       );
       request.fields.addAll(fields);
-      request.files.add(
-        MultipartFile(
-          "assetData",
-          file.openRead(),
-          file.lengthSync(),
-          filename: originalFileName,
-        ),
-      );
+      request.files.add(MultipartFile("assetData", file.openRead(), file.lengthSync(), filename: originalFileName));
       return request;
     }
 
@@ -183,10 +162,7 @@ class UploadRepository {
       } on RequestAbortedException {
         rethrow;
       } on ClientException catch (error) {
-        logger.warning(
-          "Upload $logContext failed before a response, resending once",
-          error,
-        );
+        logger.warning("Upload $logContext failed before a response, resending once", error);
         response = await client.send(buildRequest());
       }
 
@@ -197,10 +173,7 @@ class UploadRepository {
 
         if (response.statusCode == 413) {
           errorMessage = 'Error(413) File is too large to upload';
-          return UploadResult.error(
-            statusCode: response.statusCode,
-            errorMessage: errorMessage,
-          );
+          return UploadResult.error(statusCode: response.statusCode, errorMessage: errorMessage);
         }
 
         try {
@@ -212,44 +185,27 @@ class UploadRepository {
               : 'Upload failed with status ${response.statusCode}';
         }
 
-        return UploadResult.error(
-          statusCode: response.statusCode,
-          errorMessage: errorMessage,
-        );
+        return UploadResult.error(statusCode: response.statusCode, errorMessage: errorMessage);
       }
 
       try {
         final responseBody = jsonDecode(responseBodyString);
-        return UploadResult.success(
-          remoteAssetId: responseBody['id'] as String,
-        );
+        return UploadResult.success(remoteAssetId: responseBody['id'] as String);
       } catch (e) {
-        return UploadResult.error(
-          errorMessage: 'Failed to parse server response',
-        );
+        return UploadResult.error(errorMessage: 'Failed to parse server response');
       }
     } on RequestAbortedException {
       logger.warning("Upload $logContext was cancelled");
       return UploadResult.cancelled();
     } catch (error, stackTrace) {
       logger.warning("Error uploading $logContext", error, stackTrace);
-      return UploadResult(
-        isSuccess: false,
-        isCancelled: false,
-        errorMessage: error.toString(),
-        error: error,
-      );
+      return UploadResult(isSuccess: false, isCancelled: false, errorMessage: error.toString(), error: error);
     }
   }
 }
 
 class ProgressMultipartRequest extends MultipartRequest with Abortable {
-  ProgressMultipartRequest(
-    super.method,
-    super.url, {
-    this.abortTrigger,
-    this.onProgress,
-  });
+  ProgressMultipartRequest(super.method, super.url, {this.abortTrigger, this.onProgress});
 
   @override
   final Future<void>? abortTrigger;
@@ -296,20 +252,11 @@ class UploadResult {
   });
 
   factory UploadResult.success({required String remoteAssetId}) {
-    return UploadResult(
-      isSuccess: true,
-      isCancelled: false,
-      remoteAssetId: remoteAssetId,
-    );
+    return UploadResult(isSuccess: true, isCancelled: false, remoteAssetId: remoteAssetId);
   }
 
   factory UploadResult.error({String? errorMessage, int? statusCode}) {
-    return UploadResult(
-      isSuccess: false,
-      isCancelled: false,
-      errorMessage: errorMessage,
-      statusCode: statusCode,
-    );
+    return UploadResult(isSuccess: false, isCancelled: false, errorMessage: errorMessage, statusCode: statusCode);
   }
 
   factory UploadResult.cancelled() {

@@ -659,9 +659,9 @@ final class ResumableUploadEngine: NSObject {
     }
     store.removeChunk(clientTaskId: id)
     guard save(record) else { return }
-    completeWaitersOnce(for: record)
-    onComplete?(record.result)
     emitProgress(record.result)
+    onComplete?(record.result)
+    completeWaitersOnce(for: record)
     clearActive(id)
   }
 
