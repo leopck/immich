@@ -19,7 +19,9 @@ describe('resumable upload file streaming', () => {
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), 'immich-upload-session-'));
     path = join(directory, 'upload.bin');
-    sut = new StorageRepository(automock(LoggingRepository, { args: [, { getEnv: () => ({}) }], strict: false }));
+    sut = new StorageRepository(
+      automock(LoggingRepository, { args: [undefined, { getEnv: () => ({}) }], strict: false }),
+    );
   });
 
   afterEach(async () => {

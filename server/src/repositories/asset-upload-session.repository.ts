@@ -120,7 +120,7 @@ export class AssetUploadSessionRepository {
         ]),
       )
       .executeTakeFirstOrThrow();
-    return Number(result.total);
+    return result.total;
   }
 
   create(dto: Insertable<AssetUploadSessionTable>, connection: Kysely<DB> = this.db) {

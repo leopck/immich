@@ -97,8 +97,9 @@ describe(AssetUploadSessionRepository.name, () => {
       events.push('first:end');
     });
     await vi.waitFor(() => expect(events).toEqual(['first:start']));
-    const second = worker2.withLock('session:test', async () => {
+    const second = worker2.withLock('session:test', () => {
       events.push('second');
+      return Promise.resolve();
     });
     await Promise.resolve();
     expect(events).toEqual(['first:start']);

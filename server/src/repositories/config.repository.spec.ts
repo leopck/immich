@@ -93,7 +93,7 @@ describe('getEnv', () => {
       expect(getEnv().upload).toEqual({ chunkSizeBytes: 1024, sessionTtlHours: 1 });
     });
 
-    it.each(['1023', `${90 * 1024 * 1024 + 1}`, '1.5'])('rejects chunk size %s', (value) => {
+    it.each(['1023', String(90 * 1024 * 1024 + 1), '1.5'])('rejects chunk size %s', (value) => {
       process.env.IMMICH_UPLOAD_CHUNK_SIZE_BYTES = value;
       expect(() => getEnv()).toThrow('IMMICH_UPLOAD_CHUNK_SIZE_BYTES');
     });

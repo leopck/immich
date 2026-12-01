@@ -34,8 +34,8 @@ const createDto = (overrides: Partial<AssetUploadSessionCreateDto> = {}) =>
     ...overrides,
   }) as AssetUploadSessionCreateDto;
 
-const uploadPath = (ownerId: string, id = sessionId) =>
-  `/data/upload/${ownerId}/${id.slice(0, 2)}/${id.slice(2, 4)}/${id}.jpg`;
+const uploadPath = (ownerId: string) =>
+  `/data/upload/${ownerId}/${sessionId.slice(0, 2)}/${sessionId.slice(2, 4)}/${sessionId}.jpg`;
 
 const makeSession = (auth: AuthDto, overrides: Partial<AssetUploadSessionEntity> = {}): AssetUploadSessionEntity => ({
   id: sessionId,
