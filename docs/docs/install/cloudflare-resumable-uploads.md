@@ -64,9 +64,9 @@ Forward traffic to the custom server as usual. Cloudflare must allow the API's
 sends chunks sequentially. A complete asset no longer has to fit within one
 100 MB request.
 
-Matching Android and iOS apps try the resumable path for every file size. If the
-server does not provide the session API, the apps use the original upload endpoint.
-Other clients, including web and CLI, continue using the original endpoint.
+The apps fall back to the original upload endpoint when the server does not
+provide the session API. Other clients, including web and CLI, continue using
+the original endpoint.
 
 ## Android
 
@@ -89,6 +89,8 @@ Use your Cloudflare URL as the server endpoint in the app. Enable the same backu
 settings and operating-system permissions used by the official app.
 WorkManager schedules subsequent chunks with your chosen network constraints.
 
+Foreground and background backups use the resumable engine for every file size.
+
 ## iOS
 
 Build and sign from a Mac with an active Flutter setup and an Xcode SDK that
@@ -102,6 +104,10 @@ open mobile/ios/Runner.xcworkspace
 Select your developer team and signing profile in Xcode. Then build and install
 to your iPhone. A custom app cannot be installed only by moving an APK-style
 file from another platform; iOS requires a signed app and matching provisioning.
+
+Foreground uploads use the resumable engine for every file size. Background
+backup uses it for an asset or Live Photo video larger than 50 MiB. Smaller
+background files keep the existing `background_downloader` queue.
 
 You must enable **Background App Refresh**. iOS still controls scheduling and
 network access. Native background URLSession jobs preserve chunk progress when

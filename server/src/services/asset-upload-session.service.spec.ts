@@ -251,7 +251,7 @@ describe(AssetUploadSessionService.name, () => {
       mocks.assetUploadSession.withLock.mockImplementation((_key, callback) => callback(connection));
       mocks.assetUploadSession.getExpired.mockResolvedValue([]);
       mocks.assetUploadSession.getByChecksum.mockResolvedValue(undefined);
-      mocks.assetUploadSession.getPendingBytes.mockResolvedValue(55);
+      mocks.assetUploadSession.getPendingBytes.mockResolvedValue(56);
       mocks.assetUploadSession.getOwnerQuota.mockResolvedValue({ quotaSizeInBytes: 100, quotaUsageInBytes: 40 });
       await expect(sut.create(limitedAuth, createDto())).rejects.toThrow(BadRequestException);
       expect(mocks.assetUploadSession.create).not.toHaveBeenCalled();

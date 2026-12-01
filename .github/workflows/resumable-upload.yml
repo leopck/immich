@@ -12,6 +12,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  MISE_LOCKED: '1'
+
 jobs:
   server:
     name: Server checks
@@ -86,6 +89,8 @@ jobs:
   android:
     name: Android emulator tests
     runs-on: ubuntu-latest
+    env:
+      GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx6g -Dorg.gradle.workers.max=2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -120,7 +125,7 @@ jobs:
         working-directory: ./mobile
         run: |
           dart format lib/infrastructure/repositories/resumable_upload.repository.dart lib/repositories/upload.repository.dart lib/services/background_upload.service.dart lib/services/foreground_upload.service.dart
-          if ! git diff --quiet; then
+          if ! git diff --quiet -- lib/infrastructure/repositories/resumable_upload.repository.dart lib/repositories/upload.repository.dart lib/services/background_upload.service.dart lib/services/foreground_upload.service.dart; then
             git diff -- lib/infrastructure/repositories/resumable_upload.repository.dart lib/repositories/upload.repository.dart lib/services/background_upload.service.dart lib/services/foreground_upload.service.dart > dart-format.patch
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
@@ -184,16 +189,22 @@ jobs:
           RUNTIME=$(xcrun simctl list runtimes -j | jq -r '.runtimes[] | select(.isAvailable == true and (.name | startswith("iOS"))) | .identifier' | tail -1)
           UDID=$(xcrun simctl create resumable-upload-verification "$DEVICE_TYPE" "$RUNTIME")
           xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
       - name: Run native and app integration tests
         working-directory: ./mobile
         env:
           UDID: ${{ steps.simulator.outputs.udid }}
         run: |
-          flutter test integration_test/resumable_upload_test.dart -d "$UDID"
-          cd ios
           set -o pipefail
-          xcodebuild test -workspace Runner.xcworkspace -scheme Runner -destination "id=$UDID" CODE_SIGNING_ALLOWED=NO | xcpretty
+          mkdir -p ios/build
+          status=0
+          flutter test --verbose integration_test/resumable_upload_test.dart -d "$UDID" 2>&1 | tee ios/build/flutter-test.log || status=1
+          (
+            cd ios
+            xcodebuild test -workspace Runner.xcworkspace -scheme Runner -destination "id=$UDID" CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/xcode-test.log
+          ) || status=1
+          exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: failure()
         with:
@@ -201,6 +212,7 @@ jobs:
           path: |
             /Users/runner/Library/Logs/DiagnosticReports
             mobile/ios/build
+            /Users/runner/Library/Developer/Xcode/DerivedData/**/Logs
       - name: Delete the test simulator
         if: always()
         run: |
