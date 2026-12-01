@@ -1,18 +1,12 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Stats } from 'node:fs';
 import { Readable } from 'node:stream';
-import { AuthDto } from 'src/dtos/auth.dto.js';
 import { AssetMediaStatus } from 'src/dtos/asset-media-response.dto.js';
-import {
-  AssetUploadSessionCreateDto,
-  AssetUploadSessionEntity,
-} from 'src/dtos/asset-upload-session.dto.js';
+import { AssetUploadSessionCreateDto, AssetUploadSessionEntity } from 'src/dtos/asset-upload-session.dto.js';
+import { AuthDto } from 'src/dtos/auth.dto.js';
 import { AssetUploadSessionDatabaseStatus, AssetUploadSessionStatus, AssetVisibility, JobStatus } from 'src/enum.js';
 import { StorageEmptyStreamError, StorageWriteLimitError } from 'src/repositories/storage.repository.js';
-import {
-  AssetUploadSessionService,
-  UploadOffsetConflictException,
-} from 'src/services/asset-upload-session.service.js';
+import { AssetUploadSessionService, UploadOffsetConflictException } from 'src/services/asset-upload-session.service.js';
 import { AssetFactory } from 'test/factories/asset.factory.js';
 import { AuthFactory } from 'test/factories/auth.factory.js';
 import { ServiceMocks, newTestService } from 'test/utils.js';
@@ -100,7 +94,7 @@ describe(AssetUploadSessionService.name, () => {
       offset: String(offset),
       contentLength: String(body.length),
       stream: Readable.from([body]),
-      });
+    });
 
   const arrangeAppend = (session: AssetUploadSessionEntity, diskSize = session.offset) => {
     mocks.assetUploadSession.getByOwner.mockResolvedValue(session);
@@ -108,15 +102,16 @@ describe(AssetUploadSessionService.name, () => {
     mocks.storage.appendStream.mockImplementation((_stream, _path, _offset, maximum) =>
       Promise.resolve(Math.min(3, maximum)),
     );
-    mocks.assetUploadSession.updateOffset.mockImplementation((_id, _previous, offset, tempPath, _expiresAt, finalizing) =>
-      Promise.resolve(
-        makeSession(auth, {
-          ...session,
-          offset,
-          tempPath,
-          status: finalizing ? AssetUploadSessionDatabaseStatus.Finalizing : AssetUploadSessionDatabaseStatus.Active,
-        }),
-      ),
+    mocks.assetUploadSession.updateOffset.mockImplementation(
+      (_id, _previous, offset, tempPath, _expiresAt, finalizing) =>
+        Promise.resolve(
+          makeSession(auth, {
+            ...session,
+            offset,
+            tempPath,
+            status: finalizing ? AssetUploadSessionDatabaseStatus.Finalizing : AssetUploadSessionDatabaseStatus.Active,
+          }),
+        ),
     );
   };
 
@@ -156,7 +151,9 @@ describe(AssetUploadSessionService.name, () => {
     });
 
     it('returns an existing completed asset without creating another session', async () => {
-      mocks.assetRepository.getByChecksum.mockResolvedValue(AssetFactory.create({ id: assetId, ownerId: auth.user.id }));
+      mocks.assetRepository.getByChecksum.mockResolvedValue(
+        AssetFactory.create({ id: assetId, ownerId: auth.user.id }),
+      );
       const dto = createDto({ livePhotoVideoId: undefined });
 
       const result = await sut.create(auth, dto);
@@ -176,7 +173,9 @@ describe(AssetUploadSessionService.name, () => {
 
     it('adds an existing duplicate to an upload-enabled shared link', async () => {
       const sharedAuth = AuthFactory.from().sharedLink({ allowUpload: true }).build();
-      mocks.assetRepository.getByChecksum.mockResolvedValue(AssetFactory.create({ id: assetId, ownerId: sharedAuth.user.id }));
+      mocks.assetRepository.getByChecksum.mockResolvedValue(
+        AssetFactory.create({ id: assetId, ownerId: sharedAuth.user.id }),
+      );
       mocks.sharedLinkRepository.addAssets.mockResolvedValue([]);
       const result = await sut.create(sharedAuth, createDto());
       expect(result.response.status).toBe(AssetUploadSessionStatus.Duplicate);
@@ -219,7 +218,9 @@ describe(AssetUploadSessionService.name, () => {
       mocks.assetUploadSession.updatePath.mockResolvedValue(moved);
       mocks.assetUploadSession.complete.mockResolvedValue(completed);
       mocks.storage.sha1.mockResolvedValue(checksum);
-      const uploadAsset = vi.spyOn(sut, 'uploadAsset').mockResolvedValue({ id: assetId, status: AssetMediaStatus.CREATED });
+      const uploadAsset = vi
+        .spyOn(sut, 'uploadAsset')
+        .mockResolvedValue({ id: assetId, status: AssetMediaStatus.CREATED });
 
       const result = await sut.create(auth, createDto());
 
@@ -287,12 +288,7 @@ describe(AssetUploadSessionService.name, () => {
 
       await expect(append(session, 2, Buffer.from('cde'))).resolves.toEqual({ offset: 5 });
 
-      expect(mocks.storage.appendStream).toHaveBeenCalledWith(
-        expect.anything(),
-        session.tempPath,
-        2,
-        8,
-      );
+      expect(mocks.storage.appendStream).toHaveBeenCalledWith(expect.anything(), session.tempPath, 2, 8);
       expect(mocks.assetUploadSession.updateOffset).toHaveBeenCalledWith(
         sessionId,
         2,
@@ -324,13 +320,7 @@ describe(AssetUploadSessionService.name, () => {
           stream: Readable.from([Buffer.from('ab')]),
         }),
       ).resolves.toEqual({ offset: 2 });
-      expect(mocks.storage.verifyRange).toHaveBeenCalledWith(
-        expect.anything(),
-        session.tempPath,
-        0,
-        undefined,
-        2,
-      );
+      expect(mocks.storage.verifyRange).toHaveBeenCalledWith(expect.anything(), session.tempPath, 0, undefined, 2);
       expect(mocks.storage.appendStream).not.toHaveBeenCalled();
     });
 
@@ -404,7 +394,9 @@ describe(AssetUploadSessionService.name, () => {
           assetId,
         }),
       );
-      const uploadAsset = vi.spyOn(sut, 'uploadAsset').mockResolvedValue({ id: assetId, status: AssetMediaStatus.CREATED });
+      const uploadAsset = vi
+        .spyOn(sut, 'uploadAsset')
+        .mockResolvedValue({ id: assetId, status: AssetMediaStatus.CREATED });
 
       await expect(append(session, 2, Buffer.from('cde'))).resolves.toEqual({
         offset: 5,
@@ -451,7 +443,9 @@ describe(AssetUploadSessionService.name, () => {
       mocks.storage.sha1.mockResolvedValue(checksum);
       mocks.assetUploadSession.getOwnerQuota.mockResolvedValue({ quotaSizeInBytes: 100, quotaUsageInBytes: 60 });
       mocks.assetUploadSession.getPendingBytes.mockResolvedValue(50);
-      const uploadAsset = vi.spyOn(sut, 'uploadAsset').mockResolvedValue({ id: assetId, status: AssetMediaStatus.CREATED });
+      const uploadAsset = vi
+        .spyOn(sut, 'uploadAsset')
+        .mockResolvedValue({ id: assetId, status: AssetMediaStatus.CREATED });
 
       await expect(append(session, 2, Buffer.from('cde'))).rejects.toThrow(BadRequestException);
 

@@ -977,7 +977,6 @@ export enum JobName {
   SessionCleanup = 'SessionCleanup',
   UploadSessionCleanup = 'UploadSessionCleanup',
 
-
   SendMail = 'SendMail',
 
   SidecarQueueAll = 'SidecarQueueAll',

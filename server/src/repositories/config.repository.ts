@@ -121,7 +121,6 @@ export interface EnvData {
     sessionTtlHours: number;
   };
 
-
   workers: ImmichWorker[];
 
   plugins: {

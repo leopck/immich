@@ -218,7 +218,7 @@ export class AssetMediaService extends BaseService {
       const duplicate = isAssetChecksumConstraint(error)
         ? await this.assetRepository.getByChecksum({
             ownerId: auth.user.id,
-            libraryId: null,
+            libraryId: undefined,
             checksum: file.checksum,
           })
         : undefined;

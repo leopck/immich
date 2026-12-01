@@ -15,8 +15,16 @@ import {
   Res,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
-import { ApiBody, ApiConsumes, ApiCreatedResponse, ApiHeader, ApiNoContentResponse, ApiOkResponse, ApiTags } from '@nestjs/swagger';
-import { Response } from 'express';
+import {
+  ApiBody,
+  ApiConsumes,
+  ApiCreatedResponse,
+  ApiHeader,
+  ApiNoContentResponse,
+  ApiOkResponse,
+  ApiTags,
+} from '@nestjs/swagger';
+import type { Response } from 'express';
 import { Endpoint, HistoryBuilder } from 'src/decorators.js';
 import { AssetMediaResponseDto } from 'src/dtos/asset-media-response.dto.js';
 import {
@@ -25,13 +33,10 @@ import {
   AssetUploadSessionResponseDto,
   AssetUploadSessionRouteDto,
 } from 'src/dtos/asset-upload-session.dto.js';
-import { AuthDto } from 'src/dtos/auth.dto.js';
+import type { AuthDto } from 'src/dtos/auth.dto.js';
 import { ApiTag, Permission, RouteKey } from 'src/enum.js';
 import { Auth, Authenticated, type AuthenticatedRequest } from 'src/middleware/auth.guard.js';
-import {
-  AssetUploadSessionService,
-  UploadOffsetConflictException,
-} from 'src/services/asset-upload-session.service.js';
+import { AssetUploadSessionService, UploadOffsetConflictException } from 'src/services/asset-upload-session.service.js';
 
 @ApiTags(ApiTag.Assets)
 @Controller(`${RouteKey.Asset}/upload-session`)
@@ -103,11 +108,7 @@ export class AssetUploadSessionController {
     description: 'Returns the authoritative committed upload offset and complete file size.',
     history: new HistoryBuilder().added('v2').beta('v2'),
   })
-  async inspect(
-    @Auth() auth: AuthDto,
-    @Param() { sessionId }: AssetUploadSessionRouteDto,
-    @Res() response: Response,
-  ) {
+  async inspect(@Auth() auth: AuthDto, @Param() { sessionId }: AssetUploadSessionRouteDto, @Res() response: Response) {
     const { session, fileSize } = await this.service.inspect(auth, sessionId);
     response.set({
       'Upload-Offset': session.offset,
@@ -128,7 +129,8 @@ export class AssetUploadSessionController {
   @ApiOkResponse({ type: AssetMediaResponseDto, description: 'Upload completed' })
   @Endpoint({
     summary: 'Append an upload chunk',
-    description: 'Streams raw bytes at the committed offset and finalizes an asset after exact size and SHA-1 validation.',
+    description:
+      'Streams raw bytes at the committed offset and finalizes an asset after exact size and SHA-1 validation.',
     history: new HistoryBuilder().added('v2').beta('v2'),
   })
   async append(
@@ -171,7 +173,8 @@ export class AssetUploadSessionController {
   @ApiNoContentResponse({ description: 'Upload session cancelled' })
   @Endpoint({
     summary: 'Cancel an upload session',
-    description: 'Deletes an active upload session and its server-generated partial file without changing completed assets.',
+    description:
+      'Deletes an active upload session and its server-generated partial file without changing completed assets.',
     history: new HistoryBuilder().added('v2').beta('v2'),
   })
   cancel(@Auth() auth: AuthDto, @Param() { sessionId }: AssetUploadSessionRouteDto) {

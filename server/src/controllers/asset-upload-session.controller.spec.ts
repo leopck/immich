@@ -1,13 +1,10 @@
 import request from 'supertest';
-import { AssetController } from 'src/controllers/asset.controller.js';
 import { AssetUploadSessionController } from 'src/controllers/asset-upload-session.controller.js';
+import { AssetController } from 'src/controllers/asset.controller.js';
 import { controllers } from 'src/controllers/index.js';
 import { AssetUploadSessionStatus } from 'src/enum.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
-import {
-  AssetUploadSessionService,
-  UploadOffsetConflictException,
-} from 'src/services/asset-upload-session.service.js';
+import { AssetUploadSessionService, UploadOffsetConflictException } from 'src/services/asset-upload-session.service.js';
 import { factory } from 'test/small.factory.js';
 import { ControllerContext, automock, controllerSetup, mockBaseService } from 'test/utils.js';
 

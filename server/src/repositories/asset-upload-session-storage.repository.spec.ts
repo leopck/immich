@@ -59,6 +59,8 @@ describe('resumable upload file streaming', () => {
     await expect(sut.verifyRange(Readable.from([Buffer.from('cXe')]), path, 2, 3)).resolves.toBe(false);
     await expect(sut.verifyRange(Readable.from([Buffer.from('cdef')]), path, 2, 3)).resolves.toBe(false);
     await expect(sut.verifyRange(Readable.from([Buffer.from('cd')]), path, 2, 3)).resolves.toBe(false);
-    await expect(sut.verifyRange(Readable.from([Buffer.from('cde')]), join(directory, 'deleted'), 2, 3)).resolves.toBe(false);
+    await expect(sut.verifyRange(Readable.from([Buffer.from('cde')]), join(directory, 'deleted'), 2, 3)).resolves.toBe(
+      false,
+    );
   });
 });

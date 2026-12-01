@@ -1,4 +1,4 @@
-import { type Insertable, Kysely } from 'kysely';
+import { Kysely, type Insertable } from 'kysely';
 import { AssetUploadSessionStatus } from 'src/enum.js';
 import { AssetUploadSessionRepository } from 'src/repositories/asset-upload-session.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
@@ -52,9 +52,9 @@ describe(AssetUploadSessionRepository.name, () => {
     await sut.create(makeInsert(user.id, { checksum }));
 
     await expect(sut.create(makeInsert(user.id, { checksum }))).rejects.toThrow();
-    await expect(
-      sut.create(makeInsert(user.id, { checksum, sharedLinkId: newUuid() })),
-    ).resolves.toEqual(expect.objectContaining({ status: AssetUploadSessionStatus.Active }));
+    await expect(sut.create(makeInsert(user.id, { checksum, sharedLinkId: newUuid() }))).resolves.toEqual(
+      expect.objectContaining({ status: AssetUploadSessionStatus.Active }),
+    );
   });
 
   it('allows a new active session after the previous one completes without counting completed quota', async () => {

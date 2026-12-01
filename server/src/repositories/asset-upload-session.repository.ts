@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import AsyncLock from 'async-lock';
-import { type Insertable, type Kysely, sql } from 'kysely';
-import { InjectKysely } from 'nestjs-kysely';
+import { sql, type Insertable, type Kysely } from 'kysely';
 import { setTimeout } from 'node:timers/promises';
+import { AssetUploadSessionDatabaseStatus } from 'src/enum.js';
 import { DB } from 'src/schema/index.js';
 import { AssetUploadSessionTable } from 'src/schema/tables/asset-upload-session.table.js';
 
@@ -67,12 +67,7 @@ export class AssetUploadSessionRepository {
       .executeTakeFirst();
   }
 
-  getByChecksum(
-    ownerId: string,
-    checksum: Buffer,
-    sharedLinkId: string | null,
-    connection: Kysely<DB> = this.db,
-  ) {
+  getByChecksum(ownerId: string, checksum: Buffer, sharedLinkId: string | null, connection: Kysely<DB> = this.db) {
     return connection
       .selectFrom('asset_upload_session')
       .selectAll()
@@ -98,15 +93,18 @@ export class AssetUploadSessionRepository {
     const result = await connection
       .selectFrom('asset_upload_session')
       .select((expression) =>
-        expression.fn.coalesce(expression.fn.sum<string>('fileSize'), expression.lit('0')).as('total'),
+        expression.fn.coalesce(expression.fn.sum<number>('fileSize'), expression.lit(0)).as('total'),
       )
       .where('ownerId', '=', ownerId)
-      .where('status', 'in', ['active', 'finalizing'])
+      .where('status', 'in', [
+        sql.lit(AssetUploadSessionDatabaseStatus.Active),
+        sql.lit(AssetUploadSessionDatabaseStatus.Finalizing),
+      ])
       .where((expression) =>
         expression.or([
-          expression('status', '=', 'active'),
+          expression('status', '=', sql.lit(AssetUploadSessionDatabaseStatus.Active)),
           expression.and([
-            expression('status', '=', 'finalizing'),
+            expression('status', '=', sql.lit(AssetUploadSessionDatabaseStatus.Finalizing)),
             expression.not(
               expression.exists(
                 expression
@@ -139,9 +137,14 @@ export class AssetUploadSessionRepository {
   ) {
     return connection
       .updateTable('asset_upload_session')
-      .set({ offset, tempPath, expiresAt, status: finalizing ? 'finalizing' : 'active' })
+      .set({
+        offset,
+        tempPath,
+        expiresAt,
+        status: finalizing ? AssetUploadSessionDatabaseStatus.Finalizing : AssetUploadSessionDatabaseStatus.Active,
+      })
       .where('id', '=', id)
-      .where('status', '=', 'active')
+      .where('status', '=', sql.lit(AssetUploadSessionDatabaseStatus.Active))
       .where('offset', '=', previousOffset)
       .returningAll()
       .executeTakeFirst();
@@ -150,9 +153,9 @@ export class AssetUploadSessionRepository {
   claimFinalization(id: string, expiresAt: Date, connection: Kysely<DB>) {
     return connection
       .updateTable('asset_upload_session')
-      .set({ status: 'finalizing', expiresAt })
+      .set({ status: AssetUploadSessionDatabaseStatus.Finalizing, expiresAt })
       .where('id', '=', id)
-      .where('status', '=', 'active')
+      .where('status', '=', sql.lit(AssetUploadSessionDatabaseStatus.Active))
       .whereRef('offset', '=', 'fileSize')
       .returningAll()
       .executeTakeFirst();
@@ -171,12 +174,15 @@ export class AssetUploadSessionRepository {
       .updateTable('asset_upload_session')
       .set((expression) => ({
         offset: expression.ref('fileSize'),
-        status: duplicate ? 'duplicate' : 'completed',
+        status: duplicate ? AssetUploadSessionDatabaseStatus.Duplicate : AssetUploadSessionDatabaseStatus.Completed,
         assetId,
         expiresAt,
       }))
       .where('id', '=', id)
-      .where('status', 'in', ['active', 'finalizing'])
+      .where('status', 'in', [
+        sql.lit(AssetUploadSessionDatabaseStatus.Active),
+        sql.lit(AssetUploadSessionDatabaseStatus.Finalizing),
+      ])
       .returningAll()
       .executeTakeFirst();
   }

@@ -1,11 +1,7 @@
 import { createZodDto } from '@immich/nestjs-standard-schema/zod';
 import z from 'zod';
 import { AssetMetadataUpsertItemSchema } from 'src/dtos/asset.dto.js';
-import {
-  AssetUploadSessionDatabaseStatus,
-  AssetUploadSessionStatusSchema,
-  AssetVisibilitySchema,
-} from 'src/enum.js';
+import { AssetUploadSessionDatabaseStatus, AssetUploadSessionStatusSchema, AssetVisibilitySchema } from 'src/enum.js';
 import { isoDatetimeToDate } from 'src/validation.js';
 
 const checksum = z
@@ -48,7 +44,6 @@ export interface AssetUploadSessionCreateResult {
   response: AssetUploadSessionResponseDto;
   created: boolean;
 }
-
 
 export type AssetUploadSessionEntity = {
   id: string;

@@ -9,7 +9,7 @@ import { Kysely } from 'kysely';
 import { isEqual } from 'lodash-es';
 import { Readable } from 'node:stream';
 import sanitize from 'sanitize-filename';
-import { OnJob } from 'src/decorators.js';
+import { StorageCore } from 'src/cores/storage.core.js';
 import { AssetMediaResponseDto, AssetMediaStatus } from 'src/dtos/asset-media-response.dto.js';
 import {
   AssetUploadSessionCreateDto,
@@ -18,7 +18,6 @@ import {
   AssetUploadSessionRecoveryDto,
   AssetUploadSessionResponseDto,
 } from 'src/dtos/asset-upload-session.dto.js';
-import { DB } from 'src/schema/index.js';
 import { AuthDto } from 'src/dtos/auth.dto.js';
 import {
   AssetUploadSessionDatabaseStatus,
@@ -30,6 +29,7 @@ import {
   StorageFolder,
 } from 'src/enum.js';
 import { StorageEmptyStreamError, StorageWriteLimitError } from 'src/repositories/storage.repository.js';
+import { DB } from 'src/schema/index.js';
 import { AssetMediaService } from 'src/services/asset-media.service.js';
 import { getFilenameExtension } from 'src/utils/file.js';
 import { mimeTypes } from 'src/utils/mime-types.js';
@@ -65,7 +65,7 @@ export class AssetUploadSessionService extends AssetMediaService {
     await this.cleanupExpired(auth.user.id);
     const duplicate = await this.assetRepository.getByChecksum({
       ownerId: auth.user.id,
-      libraryId: null,
+      libraryId: undefined,
       checksum,
     });
     if (duplicate) {
@@ -215,7 +215,7 @@ export class AssetUploadSessionService extends AssetMediaService {
     ) {
       const duplicate = await this.assetRepository.getByChecksum({
         ownerId: session.ownerId,
-        libraryId: null,
+        libraryId: undefined,
         checksum: session.checksum,
       });
       if (duplicate) {
@@ -324,8 +324,11 @@ export class AssetUploadSessionService extends AssetMediaService {
       }
       return { result: { offset: newOffset } };
     });
-    if ('result' in outcome) {
+    if (outcome.result !== undefined) {
       return outcome.result;
+    }
+    if (outcome.finalization === undefined) {
+      throw new InternalServerErrorException('Upload append produced no result');
     }
     const asset = await this.finalize(auth, outcome.finalization, outcome.validated);
     return { offset: outcome.finalization.offset, asset };
@@ -490,7 +493,7 @@ export class AssetUploadSessionService extends AssetMediaService {
     for (const candidate of candidates) {
       const duplicate = await this.assetRepository.getByChecksum({
         ownerId: candidate.ownerId,
-        libraryId: null,
+        libraryId: undefined,
         checksum: candidate.checksum,
       });
       await this.assetUploadSessionRepository.withLock(`session:${candidate.id}`, async (connection) => {
@@ -532,7 +535,6 @@ export class AssetUploadSessionService extends AssetMediaService {
       throw new BadRequestException('Quota has been exceeded!');
     }
   }
-
 
   private async requireFinalizationQuota(auth: AuthDto, connection: Kysely<DB>) {
     const user = await this.assetUploadSessionRepository.getOwnerQuota(auth.user.id, connection);
@@ -616,7 +618,11 @@ export class AssetUploadSessionService extends AssetMediaService {
   private getPaths(ownerId: string, sessionId: string, filename: string) {
     const finalName = sanitize(`${sessionId}${getFilenameExtension(filename)}`);
     const final = StorageCore.getNestedPath(StorageFolder.Upload, ownerId, finalName);
-    return { folder: StorageCore.getNestedFolder(StorageFolder.Upload, ownerId, finalName), final, partial: `${final}.part` };
+    return {
+      folder: StorageCore.getNestedFolder(StorageFolder.Upload, ownerId, finalName),
+      final,
+      partial: `${final}.part`,
+    };
   }
 
   private assertSafeSessionPath(session: AssetUploadSessionEntity) {

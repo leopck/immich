@@ -43,7 +43,12 @@ export const EnvSchema = z
     IMMICH_BUILD_IMAGE: z.string().optional(),
     IMMICH_BUILD_IMAGE_URL: z.string().optional(),
     IMMICH_CONFIG_FILE: z.string().optional(),
-    IMMICH_UPLOAD_CHUNK_SIZE_BYTES: z.coerce.number().int().min(1024).max(90 * 1024 * 1024).optional(),
+    IMMICH_UPLOAD_CHUNK_SIZE_BYTES: z.coerce
+      .number()
+      .int()
+      .min(1024)
+      .max(90 * 1024 * 1024)
+      .optional(),
     IMMICH_UPLOAD_SESSION_TTL_HOURS: z.coerce.number().int().positive().optional(),
     IMMICH_HELMET_FILE: z.string().optional(),
     IMMICH_ENV: ImmichEnvironmentSchema.optional(),

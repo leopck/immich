@@ -6,9 +6,9 @@ import {
   Index,
   PrimaryGeneratedColumn,
   Table,
-  Timestamp,
   UpdateDateColumn,
   type Generated,
+  type Timestamp,
 } from '@immich/sql-tools';
 import { UpdatedAtTrigger } from 'src/decorators.js';
 import { AssetUploadSessionDatabaseStatus, AssetVisibility } from 'src/enum.js';
