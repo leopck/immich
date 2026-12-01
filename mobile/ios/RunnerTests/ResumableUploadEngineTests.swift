@@ -499,7 +499,11 @@ final class ResumableUploadEngineTests: XCTestCase {
   func testIntermediatePersistenceFailureCompletesJoinedCallersOnce() throws {
     let source = try makeFile(name: "failed-intermediate.mov", data: Data("abcdefgh".utf8))
     let store = ResumableUploadFailingStore(base: try makeStore())
-    store.shouldFail = { $0.sessionId == "session" && $0.state == .running }
+    store.shouldFail = { record in
+      guard record.sessionId == "session" && record.state == .running else { return false }
+      store.failWrites = true
+      return true
+    }
     let creationStarted = expectation(description: "session creation started")
     let releaseCreation = DispatchSemaphore(value: 0)
     let control = ResumableUploadTestControl { request in
