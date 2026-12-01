@@ -45,6 +45,7 @@ jobs:
       - name: Verify migration order
         run: mise //server:migrations verify-order
       - name: Verify generated output is committed
+        working-directory: ${{ github.workspace }}
         run: git diff --exit-code
 
   api-e2e:
@@ -112,6 +113,8 @@ jobs:
         with:
           github_token: ${{ github.token }}
           working_directory: ./mobile
+      - name: Trust project tool configuration
+        run: mise trust "$GITHUB_WORKSPACE/mise.toml"
       - name: Install dependencies
         run: mise //mobile:install:ci
       - name: Run code generation
@@ -175,6 +178,8 @@ jobs:
         with:
           github_token: ${{ github.token }}
           working_directory: ./mobile
+      - name: Trust project tool configuration
+        run: mise trust "$GITHUB_WORKSPACE/mise.toml"
       - name: Install dependencies
         run: mise //mobile:install:ci
       - name: Run code generation
