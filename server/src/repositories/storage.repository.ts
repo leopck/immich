@@ -2,6 +2,7 @@ import { Matcher, WalkOrderedBatch, walk, walkOrdered } from '@immich/walkrs';
 import { Injectable } from '@nestjs/common';
 import { ZipArchive } from 'archiver';
 import { ChokidarOptions, watch as chokidarWatch } from 'chokidar';
+import { createHash } from 'node:crypto';
 import {
   Dirent,
   ReadOptionsWithBuffer,
@@ -14,11 +15,16 @@ import {
 } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { PassThrough, Readable, Writable } from 'node:stream';
+import { PassThrough, Readable, Transform, Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
 import { CrawlOptionsDto, MatchOptionsDto, WalkOptionsDto } from 'src/dtos/library.dto.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import { mimeTypes } from 'src/utils/mime-types.js';
+
+export class StorageWriteLimitError extends Error {}
+
+export class StorageEmptyStreamError extends Error {}
 
 export interface WatchEvents {
   onReady(): void;
@@ -82,6 +88,83 @@ export class StorageRepository {
 
   createWriteStream(filepath: string): Writable {
     return createWriteStream(filepath, { flags: 'w', flush: true });
+  }
+
+  async appendStream(source: Readable, filepath: string, offset: number, maximumBytes: number): Promise<number> {
+    let bytes = 0;
+    const meter = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        if (bytes + chunk.length > maximumBytes) {
+          callback(new StorageWriteLimitError());
+          return;
+        }
+        bytes += chunk.length;
+        callback(null, chunk);
+      },
+    });
+    const output = createWriteStream(filepath, { flags: 'r+', start: offset, flush: true });
+    try {
+      await pipeline(source, meter, output);
+      if (bytes === 0) {
+        throw new StorageEmptyStreamError();
+      }
+      return bytes;
+    } catch (error) {
+      await fs.truncate(filepath, offset).catch(() => {});
+      throw error;
+    }
+  }
+
+  truncate(filepath: string, size: number) {
+    return fs.truncate(filepath, size);
+  }
+
+  async sha1(filepath: string): Promise<Buffer> {
+    const hash = createHash('sha1');
+    for await (const chunk of createReadStream(filepath)) {
+      hash.update(chunk);
+    }
+    return hash.digest();
+  }
+
+  async verifyRange(
+    source: Readable,
+    filepath: string,
+    offset: number,
+    length?: number,
+    maximumBytes?: number,
+  ): Promise<boolean> {
+    const maximum = length ?? maximumBytes;
+    if (maximum === undefined || maximum < 1) {
+      return false;
+    }
+    const handle = await fs.open(filepath, 'r').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') {
+        return null;
+      }
+      throw error;
+    });
+    if (!handle) {
+      return false;
+    }
+    let position = 0;
+    try {
+      for await (const chunk of source) {
+        const sourceBuffer = chunk as Buffer;
+        if (position + sourceBuffer.length > maximum) {
+          return false;
+        }
+        const expected = Buffer.allocUnsafe(sourceBuffer.length);
+        const { bytesRead } = await handle.read(expected, 0, sourceBuffer.length, offset + position);
+        if (bytesRead !== sourceBuffer.length || !sourceBuffer.equals(expected)) {
+          return false;
+        }
+        position += sourceBuffer.length;
+      }
+      return position > 0 && (length === undefined || position === length);
+    } finally {
+      await handle.close();
+    }
   }
 
   createOrOverwriteFile(filepath: string, buffer: Buffer) {

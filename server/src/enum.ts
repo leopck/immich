@@ -453,6 +453,24 @@ export enum AssetStatus {
   Deleted = 'deleted',
 }
 
+export enum AssetUploadSessionStatus {
+  Active = 'active',
+  Completed = 'completed',
+  Duplicate = 'duplicate',
+}
+
+export const AssetUploadSessionStatusSchema = z
+  .enum(AssetUploadSessionStatus)
+  .describe('Resumable upload session status')
+  .meta({ id: 'AssetUploadSessionStatus' });
+
+export enum AssetUploadSessionDatabaseStatus {
+  Active = 'active',
+  Finalizing = 'finalizing',
+  Completed = 'completed',
+  Duplicate = 'duplicate',
+}
+
 export enum LibraryChange {
   Import = 'import',
   Offline = 'offline',
@@ -957,6 +975,8 @@ export enum JobName {
   PersonGenerateThumbnail = 'PersonGenerateThumbnail',
 
   SessionCleanup = 'SessionCleanup',
+  UploadSessionCleanup = 'UploadSessionCleanup',
+
 
   SendMail = 'SendMail',
 

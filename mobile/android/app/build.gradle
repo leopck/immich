@@ -44,6 +44,7 @@ android {
     versionName flutter.versionName
     resValue "string", "app_name", "Immich"
     buildConfigField "boolean", "PASSKEYS", "true"
+    testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
   }
 
   signingConfigs {
@@ -98,6 +99,9 @@ dependencies {
   implementation libs.kotlinx.serialization.json
   implementation libs.credentials
   implementation libs.credentials.play.services.auth
+  androidTestImplementation libs.androidx.test.ext.junit
+  androidTestImplementation libs.androidx.test.runner
+  androidTestImplementation libs.mockwebserver
 
   ksp libs.glide.ksp
   coreLibraryDesugaring libs.desugar.jdk.libs

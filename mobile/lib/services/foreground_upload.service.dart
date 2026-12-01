@@ -356,6 +356,8 @@ class ForegroundUploadService {
               ? (bytes, totalBytes) => onProgress(asset.localId!, livePhotoTitle, bytes, totalBytes)
               : null,
           logContext: 'livePhotoVideo[${asset.localId}]',
+          localId: '${asset.localId!}:livePhotoVideo',
+          requiresWifi: _shouldRequireWiFi(asset),
         );
 
         if (livePhotoResult.isSuccess && livePhotoResult.remoteAssetId != null) {
@@ -393,6 +395,9 @@ class ForegroundUploadService {
             ? (bytes, totalBytes) => onProgress(asset.localId!, originalFileName, bytes, totalBytes)
             : null,
         logContext: 'asset[${asset.localId}]',
+        localId: '${asset.localId!}:asset',
+        checksum: asset.checksum,
+        requiresWifi: _shouldRequireWiFi(asset),
       );
 
       if (result.isSuccess && result.remoteAssetId != null) {
@@ -466,6 +471,8 @@ class ForegroundUploadService {
         cancelToken: cancelToken,
         onProgress: onProgress,
         logContext: 'shareIntent[$deviceAssetId]',
+        localId: '$deviceAssetId:share',
+        requiresWifi: false,
       );
     } catch (e) {
       return UploadResult.error(errorMessage: e.toString());

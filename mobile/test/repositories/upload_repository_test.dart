@@ -12,12 +12,15 @@ import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/services/store.service.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/infrastructure/repositories/store.repository.dart';
+import 'package:immich_mobile/infrastructure/repositories/resumable_upload.repository.dart';
+import 'package:immich_mobile/platform/resumable_upload_api.g.dart';
 import 'package:immich_mobile/repositories/upload.repository.dart';
 import 'package:logging/logging.dart';
 import 'package:mocktail/mocktail.dart';
 
 class _MockHttpClient extends Mock implements http.Client {}
 
+class _MockResumableUploadRepository extends Mock implements ResumableUploadRepository {}
 class _FakeBaseRequest extends Fake implements http.BaseRequest {}
 
 // keeps the FileDownloader singleton off the disk and off the platform channels
@@ -29,6 +32,7 @@ class _NoStorage extends Fake implements PersistentStorage {
 void main() {
   late _MockHttpClient client;
   late UploadRepository sut;
+  late _MockResumableUploadRepository resumable;
   late File file;
 
   setUpAll(() async {
@@ -38,12 +42,35 @@ void main() {
     await StoreService.init(storeRepository: StoreRepository(db));
     await Store.put(StoreKey.serverEndpoint, 'http://demo.immich.app/api');
     registerFallbackValue(_FakeBaseRequest());
+    registerFallbackValue(File('fallback'));
+    registerFallbackValue(<String, String>{});
     file = File('${Directory.systemTemp.createTempSync().path}/photo.jpg')..writeAsStringSync('bytes');
   });
 
   setUp(() {
     client = _MockHttpClient();
-    sut = UploadRepository();
+    resumable = _MockResumableUploadRepository();
+    sut = UploadRepository(resumableUploadRepository: resumable);
+    when(
+      () => resumable.upload(
+        file: any(named: 'file'),
+        originalFileName: any(named: 'originalFileName'),
+        fields: any(named: 'fields'),
+        cancelToken: any(named: 'cancelToken'),
+        onProgress: any(named: 'onProgress'),
+        localId: any(named: 'localId'),
+        checksum: any(named: 'checksum'),
+        requiresWifi: any(named: 'requiresWifi'),
+      ),
+    ).thenAnswer(
+      (_) async => const ResumableUploadResult(
+        clientTaskId: 'task',
+        state: ResumableUploadState.completed,
+        offset: 1,
+        totalBytes: 1,
+        assetId: 'native-asset',
+      ),
+    );
   });
 
   // consumes the body like a real client would, so a reused request would blow up on the second send
@@ -141,5 +168,96 @@ void main() {
     expect(records.map((r) => r.error), [error, error]);
     expect(records.map((r) => r.message), everyElement(isNot(contains('203.0.113.9'))));
     expect(result.error, error);
+  });
+
+  group('large file routing', () {
+    late File largeFile;
+
+    setUp(() {
+      largeFile = File('${Directory.systemTemp.createTempSync().path}/large.mov');
+      final randomAccess = largeFile.openSync(mode: FileMode.write);
+      randomAccess.setLengthSync(50 * 1024 * 1024 + 1);
+      randomAccess.closeSync();
+    });
+
+    tearDown(() {
+      largeFile.parent.deleteSync(recursive: true);
+    });
+
+    Future<UploadResult> uploadLarge() => sut.uploadFile(
+      file: largeFile,
+      originalFileName: 'large.mov',
+      fields: const {'deviceAssetId': 'large-1'},
+      cancelToken: null,
+      logContext: 'large-1',
+      localId: 'large-1',
+      checksum: '0123456789012345678901234567890123456789',
+      httpClient: client,
+    );
+
+    test('files above the native threshold bypass multipart on success', () async {
+      final result = await uploadLarge();
+
+      expect(result.isSuccess, isTrue);
+      expect(result.remoteAssetId, 'native-asset');
+      verifyNever(() => client.send(any()));
+    });
+
+    test('an older server falls back to multipart', () async {
+      when(
+        () => resumable.upload(
+          file: any(named: 'file'),
+          originalFileName: any(named: 'originalFileName'),
+          fields: any(named: 'fields'),
+          cancelToken: any(named: 'cancelToken'),
+          onProgress: any(named: 'onProgress'),
+          localId: any(named: 'localId'),
+          checksum: any(named: 'checksum'),
+          requiresWifi: any(named: 'requiresWifi'),
+        ),
+      ).thenAnswer(
+        (_) async => const ResumableUploadResult(
+          clientTaskId: 'task',
+          state: ResumableUploadState.unsupported,
+          offset: 0,
+          totalBytes: 1,
+        ),
+      );
+      stubSend((_) => response(201, '{"id":"legacy-asset"}'));
+
+      final result = await uploadLarge();
+
+      expect(result.remoteAssetId, 'legacy-asset');
+      verify(() => client.send(any())).called(1);
+    });
+
+    test('native network failure never falls back to multipart', () async {
+      when(
+        () => resumable.upload(
+          file: any(named: 'file'),
+          originalFileName: any(named: 'originalFileName'),
+          fields: any(named: 'fields'),
+          cancelToken: any(named: 'cancelToken'),
+          onProgress: any(named: 'onProgress'),
+          localId: any(named: 'localId'),
+          checksum: any(named: 'checksum'),
+          requiresWifi: any(named: 'requiresWifi'),
+        ),
+      ).thenAnswer(
+        (_) async => const ResumableUploadResult(
+          clientTaskId: 'task',
+          state: ResumableUploadState.failed,
+          offset: 1024,
+          totalBytes: 50 * 1024 * 1024 + 1,
+          errorMessage: 'connection reset',
+        ),
+      );
+
+      final result = await uploadLarge();
+
+      expect(result.isSuccess, isFalse);
+      expect(result.errorMessage, 'connection reset');
+      verifyNever(() => client.send(any()));
+    });
   });
 }

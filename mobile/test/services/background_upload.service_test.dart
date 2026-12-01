@@ -32,6 +32,7 @@ void main() {
   late MockBackupRepository mockBackupRepository;
   late MockAssetMediaRepository mockAssetMediaRepository;
   late MockAssetService mockAssetService;
+  late MockForegroundUploadService mockForegroundUploadService;
   late Drift db;
 
   setUpAll(() async {
@@ -55,8 +56,12 @@ void main() {
     mockBackupRepository = MockBackupRepository();
     mockAssetMediaRepository = MockAssetMediaRepository();
     mockAssetService = MockAssetService();
+    mockForegroundUploadService = MockForegroundUploadService();
     when(() => mockAssetService.stackEditedUpload(any(), any(), any())).thenAnswer((_) async {});
     when(() => mockBackupRepository.markIfUnsupported(any(), any())).thenAnswer((_) async => false);
+    when(
+      () => mockForegroundUploadService.uploadSingleAsset(any(), any(), callbacks: any(named: 'callbacks')),
+    ).thenAnswer((_) async {});
 
     sut = BackgroundUploadService(
       mockUploadRepository,
@@ -65,8 +70,8 @@ void main() {
       mockBackupRepository,
       mockAssetMediaRepository,
       mockAssetService,
+      mockForegroundUploadService,
     );
-
     mockUploadRepository.onUploadStatus = (_) {};
     mockUploadRepository.onTaskProgress = (_) {};
   });
@@ -266,6 +271,7 @@ void main() {
         mockBackupRepository,
         mockAssetMediaRepository,
         mockAssetService,
+        mockForegroundUploadService,
       );
       addTearDown(() => sutWithV24.dispose());
 
@@ -317,6 +323,7 @@ void main() {
         mockBackupRepository,
         mockAssetMediaRepository,
         mockAssetService,
+        mockForegroundUploadService,
       );
       addTearDown(() => sutAndroid.dispose());
 
@@ -358,6 +365,7 @@ void main() {
         mockBackupRepository,
         mockAssetMediaRepository,
         mockAssetService,
+        mockForegroundUploadService,
       );
       addTearDown(() => sutWithV24.dispose());
 
@@ -399,6 +407,7 @@ void main() {
         mockBackupRepository,
         mockAssetMediaRepository,
         mockAssetService,
+        mockForegroundUploadService,
       );
       addTearDown(() => sutWithV24.dispose());
 
@@ -483,6 +492,33 @@ void main() {
 
       verify(() => mockAssetService.stackEditedUpload(asset.id, 'still', 'sha')).called(1);
       verifyNoMoreInteractions(mockAssetService);
+    });
+  });
+
+  group('resumable uploads', () {
+    test('routes a large background asset through the shared native path', () async {
+      final asset = LocalAssetStub.image1;
+      final entity = MockAssetEntity();
+      final directory = Directory.systemTemp.createTempSync();
+      final file = File('${directory.path}/large.mov');
+      final randomAccess = file.openSync(mode: FileMode.write);
+      randomAccess.setLengthSync(50 * 1024 * 1024 + 1);
+      randomAccess.closeSync();
+      addTearDown(() => directory.deleteSync(recursive: true));
+
+      when(() => mockStorageRepository.clearCache()).thenAnswer((_) async {});
+      when(() => mockBackupRepository.getCandidates(any())).thenAnswer((_) async => [asset]);
+      when(() => entity.isLivePhoto).thenReturn(false);
+      when(() => mockStorageRepository.getAssetEntityForAsset(asset)).thenAnswer((_) async => entity);
+      when(() => mockStorageRepository.getFileForAsset(asset.id)).thenAnswer((_) async => file);
+
+      await sut.uploadBackupCandidates('user');
+
+      verify(
+        () => mockForegroundUploadService.uploadSingleAsset(asset, any(), callbacks: any(named: 'callbacks')),
+      ).called(1);
+      verifyNever(() => mockAssetMediaRepository.getOriginalFilename(any()));
+      verifyNever(() => mockUploadRepository.enqueueBackgroundAll(any()));
     });
   });
 

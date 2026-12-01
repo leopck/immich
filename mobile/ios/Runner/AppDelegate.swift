@@ -33,9 +33,31 @@ import native_video_player
     BackgroundWorkerFgHostApiSetup.setUp(binaryMessenger: messenger, api: BackgroundWorkerApiImpl())
     ConnectivityApiSetup.setUp(binaryMessenger: messenger, api: ConnectivityApiImpl())
     NetworkApiSetup.setUp(binaryMessenger: messenger, api: NetworkApiImpl())
+    let uploadApi = ResumableUploadApiImpl.shared
+    uploadApi.attach(to: messenger)
+    ResumableUploadApiSetup.setUp(binaryMessenger: messenger, api: uploadApi)
   }
 
   public static func cancelPlugins(with engine: FlutterEngine) {
     (engine.valuePublished(byPlugin: NativeSyncApiImpl.name) as? NativeSyncApiImpl)?.detachFromEngine()
+  }
+
+  override func application(
+    _ application: UIApplication,
+    handleEventsForBackgroundURLSession identifier: String,
+    completionHandler: @escaping () -> Void
+  ) {
+    guard identifier != ResumableUploadEngine.backgroundSessionIdentifier else {
+      ResumableUploadEngine.shared.handleEventsForBackgroundURLSession(
+        identifier: identifier,
+        completionHandler: completionHandler
+      )
+      return
+    }
+    super.application(
+      application,
+      handleEventsForBackgroundURLSession: identifier,
+      completionHandler: completionHandler
+    )
   }
 }

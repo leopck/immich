@@ -27,6 +27,7 @@ import 'package:immich_mobile/utils/debug_print.dart';
 import 'package:logging/logging.dart';
 import 'package:openapi/api.dart' as api;
 import 'package:path/path.dart' as p;
+import 'package:immich_mobile/services/foreground_upload.service.dart';
 
 part 'background_upload.service.freezed.dart';
 
@@ -39,6 +40,7 @@ final backgroundUploadServiceProvider = Provider((ref) {
     db.backupRepository,
     ref.watch(assetMediaRepositoryProvider),
     ref.watch(assetServiceProvider),
+    ref.watch(foregroundUploadServiceProvider),
   );
 
   ref.onDispose(service.dispose);
@@ -93,6 +95,7 @@ class BackgroundUploadService {
     this._backupRepository,
     this._assetMediaRepository,
     this._assetService,
+    this._foregroundUploadService,
   ) {
     _uploadRepository.onUploadStatus = _onUploadCallback;
     _uploadRepository.onTaskProgress = _onTaskProgressCallback;
@@ -105,6 +108,7 @@ class BackgroundUploadService {
   final AssetMediaRepository _assetMediaRepository;
   final AssetService _assetService;
   final Logger _logger = Logger('BackgroundUploadService');
+  final ForegroundUploadService _foregroundUploadService;
 
   final StreamController<TaskStatusUpdate> _taskStatusController = StreamController<TaskStatusUpdate>.broadcast();
   final StreamController<TaskProgressUpdate> _taskProgressController = StreamController<TaskProgressUpdate>.broadcast();
@@ -115,6 +119,7 @@ class BackgroundUploadService {
   Stream<TaskProgressUpdate> get taskProgressStream => _taskProgressController.stream;
 
   bool shouldAbortQueuingTasks = false;
+  Completer<void>? _resumableCancelToken;
 
   void _onTaskProgressCallback(TaskProgressUpdate update) {
     if (!_taskProgressController.isClosed) {
@@ -132,6 +137,9 @@ class BackgroundUploadService {
   void dispose() {
     unawaited(_taskStatusController.close());
     unawaited(_taskProgressController.close());
+    if (_resumableCancelToken?.isCompleted == false) {
+      _resumableCancelToken!.complete();
+    }
   }
 
   /// Enqueue tasks to the background upload queue
@@ -151,6 +159,7 @@ class BackgroundUploadService {
   Future<void> uploadBackupCandidates(String userId) async {
     await _storageRepository.clearCache();
     shouldAbortQueuingTasks = false;
+    _resumableCancelToken = Completer<void>();
 
     final candidates = await _backupRepository.getCandidates(userId);
     if (candidates.isEmpty) {
@@ -165,6 +174,12 @@ class BackgroundUploadService {
     final List<UploadTask> tasks = [];
 
     for (final asset in batch) {
+      if (await _requiresResumableUpload(asset)) {
+        if (!shouldAbortQueuingTasks && _resumableCancelToken?.isCompleted == false) {
+          await _foregroundUploadService.uploadSingleAsset(asset, _resumableCancelToken, callbacks: const UploadCallbacks());
+        }
+        continue;
+      }
       final task = await getUploadTask(asset);
       if (task != null) {
         tasks.add(task);
@@ -182,6 +197,9 @@ class BackgroundUploadService {
   /// Returns the number of tasks left in the queue
   Future<int> cancel() async {
     shouldAbortQueuingTasks = true;
+    if (_resumableCancelToken?.isCompleted == false) {
+      _resumableCancelToken!.complete();
+    }
 
     await _storageRepository.clearCache();
     await _uploadRepository.reset(kBackupGroup);
@@ -389,6 +407,17 @@ class BackgroundUploadService {
       return false;
     }
     return true;
+  }
+
+  Future<bool> _requiresResumableUpload(LocalAsset asset) async {
+    final entity = await _storageRepository.getAssetEntityForAsset(asset);
+    if (entity == null) {
+      return false;
+    }
+    final primaryFile = await _storageRepository.getFileForAsset(asset.id);
+    final motionFile = entity.isLivePhoto ? await _storageRepository.getMotionFileForAsset(asset) : null;
+    return (await primaryFile?.length() ?? 0) > 50 * 1024 * 1024 ||
+        (await motionFile?.length() ?? 0) > 50 * 1024 * 1024;
   }
 
   Future<UploadTask> buildUploadTask(

@@ -3,22 +3,27 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:background_downloader/background_downloader.dart';
+import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:http/http.dart';
 import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/infrastructure/repositories/network.repository.dart';
+import 'package:immich_mobile/infrastructure/repositories/resumable_upload.repository.dart';
+import 'package:immich_mobile/platform/resumable_upload_api.g.dart';
 import 'package:logging/logging.dart';
 
 final uploadRepositoryProvider = Provider((ref) => UploadRepository());
 
 class UploadRepository {
   final Logger logger = Logger('UploadRepository');
+  final ResumableUploadRepository _resumableUploadRepository;
   void Function(TaskStatusUpdate)? onUploadStatus;
   void Function(TaskProgressUpdate)? onTaskProgress;
 
-  UploadRepository() {
+  UploadRepository({ResumableUploadRepository? resumableUploadRepository})
+    : _resumableUploadRepository = resumableUploadRepository ?? ResumableUploadRepository() {
     FileDownloader().registerCallbacks(
       group: kBackupGroup,
       taskStatusCallback: (update) => onUploadStatus?.call(update),
@@ -58,6 +63,75 @@ class UploadRepository {
   }
 
   Future<UploadResult> uploadFile({
+    required File file,
+    required String originalFileName,
+    required Map<String, String> fields,
+    required Completer<void>? cancelToken,
+    void Function(int bytes, int totalBytes)? onProgress,
+    required String logContext,
+    Client? httpClient,
+    String? localId,
+    String? checksum,
+    bool requiresWifi = true,
+  }) async {
+    if (file.lengthSync() > 50 * 1024 * 1024) {
+      try {
+        final result = await _resumableUploadRepository.upload(
+          file: file,
+          originalFileName: originalFileName,
+          fields: fields,
+          cancelToken: cancelToken,
+          onProgress: onProgress,
+          localId: localId ?? fields['deviceAssetId'] ?? originalFileName,
+          checksum: checksum,
+          requiresWifi: requiresWifi,
+        );
+        if (result.state == ResumableUploadState.unsupported) {
+          return _uploadMultipart(
+            file: file,
+            originalFileName: originalFileName,
+            fields: fields,
+            cancelToken: cancelToken,
+            onProgress: onProgress,
+            logContext: logContext,
+            httpClient: httpClient,
+          );
+        }
+        if (result.state == ResumableUploadState.completed && result.assetId != null) {
+          return UploadResult.success(remoteAssetId: result.assetId!);
+        }
+        if (result.state == ResumableUploadState.cancelled) {
+          return UploadResult.cancelled();
+        }
+        return UploadResult.error(errorMessage: result.errorMessage ?? 'Resumable upload did not complete');
+      } on MissingPluginException {
+        return _uploadMultipart(
+          file: file,
+          originalFileName: originalFileName,
+          fields: fields,
+          cancelToken: cancelToken,
+          onProgress: onProgress,
+          logContext: logContext,
+          httpClient: httpClient,
+        );
+      } catch (error, stackTrace) {
+        logger.warning('Resumable upload $logContext failed', error, stackTrace);
+        return UploadResult(isSuccess: false, isCancelled: false, errorMessage: error.toString(), error: error);
+      }
+    }
+
+    return _uploadMultipart(
+      file: file,
+      originalFileName: originalFileName,
+      fields: fields,
+      cancelToken: cancelToken,
+      onProgress: onProgress,
+      logContext: logContext,
+      httpClient: httpClient,
+    );
+  }
+
+  Future<UploadResult> _uploadMultipart({
     required File file,
     required String originalFileName,
     required Map<String, String> fields,

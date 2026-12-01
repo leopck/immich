@@ -134,6 +134,7 @@ export class AssetMediaService extends BaseService {
     dto: AssetMediaCreateDto,
     file: UploadFile,
     sidecarFile?: UploadFile,
+    options: { deleteFileOnError?: boolean } = {},
   ): Promise<AssetMediaResponseDto> {
     let asset: Asset | undefined;
     try {
@@ -214,26 +215,33 @@ export class AssetMediaService extends BaseService {
 
       return { id: asset.id, status: AssetMediaStatus.CREATED };
     } catch (error: any) {
-      // clean up files
-      await this.jobRepository.queue({
-        name: JobName.FileDelete,
-        data: { files: [file.originalPath, sidecarFile?.originalPath] },
-      });
+      const duplicate = isAssetChecksumConstraint(error)
+        ? await this.assetRepository.getByChecksum({
+            ownerId: auth.user.id,
+            libraryId: null,
+            checksum: file.checksum,
+          })
+        : undefined;
+      const preserveOriginal = duplicate?.originalPath === file.originalPath;
+      if (!preserveOriginal && (options.deleteFileOnError !== false || duplicate)) {
+        await this.jobRepository.queue({
+          name: JobName.FileDelete,
+          data: { files: [file.originalPath, sidecarFile?.originalPath] },
+        });
+      }
 
-      // handle duplicates with a success response
-      if (isAssetChecksumConstraint(error)) {
-        const duplicateId = await this.assetRepository.getUploadAssetIdByChecksum(auth.user.id, file.checksum);
-        if (!duplicateId) {
-          this.logger.error(`Error locating duplicate for checksum constraint`);
-          throw new InternalServerErrorException();
-        }
-
+      if (duplicate) {
         if (auth.sharedLink) {
-          await this.addToSharedLink(auth.sharedLink, duplicateId);
+          await this.addToSharedLink(auth.sharedLink, duplicate.id);
         }
 
-        this.logger.debug(`Duplicate asset upload rejected: existing asset ${duplicateId}`);
-        return { status: AssetMediaStatus.DUPLICATE, id: duplicateId };
+        this.logger.debug(`Duplicate asset upload rejected: existing asset ${duplicate.id}`);
+        return { status: AssetMediaStatus.DUPLICATE, id: duplicate.id };
+      }
+
+      if (isAssetChecksumConstraint(error)) {
+        this.logger.error(`Error locating duplicate for checksum constraint`);
+        throw new InternalServerErrorException();
       }
 
       // clean up the asset row if one was created
@@ -347,7 +355,7 @@ export class AssetMediaService extends BaseService {
     };
   }
 
-  private async addToSharedLink(sharedLink: AuthSharedLink, assetId: string) {
+  protected async addToSharedLink(sharedLink: AuthSharedLink, assetId: string) {
     if (!sharedLink.albumId) {
       await this.sharedLinkRepository.addAssets(sharedLink.id, [assetId]);
       return;

@@ -33,6 +33,7 @@ import { AssetEditRepository } from 'src/repositories/asset-edit.repository.js';
 import { AssetFileRepository } from 'src/repositories/asset-file.repository.js';
 import { AssetJobRepository } from 'src/repositories/asset-job.repository.js';
 import { AssetRepository } from 'src/repositories/asset.repository.js';
+import { AssetUploadSessionRepository } from 'src/repositories/asset-upload-session.repository.js';
 import { AuthChallengeRepository } from 'src/repositories/auth-challenge.repository.js';
 import { ClusterGroupRepository } from 'src/repositories/cluster-group.repository.js';
 import { ConfigRepository } from 'src/repositories/config.repository.js';
@@ -677,6 +678,7 @@ const newRealRepository = <T extends BaseServiceDeps[number]>(key: T, db: Kysely
     case ActivityRepository:
     case ApiKeyRepository:
     case AssetRepository:
+    case AssetUploadSessionRepository:
     case AssetEditRepository:
     case AssetFileRepository:
     case AssetJobRepository:
@@ -753,6 +755,7 @@ const newMockRepository = <T>(key: ClassConstructor<T>) => {
     case ActivityRepository:
     case AlbumRepository:
     case AssetRepository:
+    case AssetUploadSessionRepository:
     case AssetJobRepository:
     case AuthChallengeRepository:
     case ConfigRepository:

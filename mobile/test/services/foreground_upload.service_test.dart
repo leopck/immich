@@ -81,6 +81,9 @@ void main() {
         cancelToken: any(named: 'cancelToken'),
         onProgress: any(named: 'onProgress'),
         logContext: any(named: 'logContext'),
+        localId: any(named: 'localId'),
+        checksum: any(named: 'checksum'),
+        requiresWifi: any(named: 'requiresWifi'),
       ),
     ).thenAnswer((invocation) async {
       final fields = invocation.namedArguments[#fields] as Map<String, String>;
@@ -100,6 +103,9 @@ void main() {
         cancelToken: any(named: 'cancelToken'),
         onProgress: any(named: 'onProgress'),
         logContext: any(named: 'logContext'),
+        localId: any(named: 'localId'),
+        checksum: any(named: 'checksum'),
+        requiresWifi: any(named: 'requiresWifi'),
       ),
     ).thenAnswer((invocation) async {
       captured.add(invocation.namedArguments[#originalFileName] as String);
