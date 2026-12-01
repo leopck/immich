@@ -5,13 +5,25 @@ import 'package:pigeon/pigeon.dart';
     dartOut: 'lib/platform/resumable_upload_api.g.dart',
     swiftOut: 'ios/Runner/Upload/ResumableUpload.g.swift',
     swiftOptions: SwiftOptions(includeErrorClass: false),
-    kotlinOut: 'android/app/src/main/kotlin/app/alextran/immich/upload/ResumableUpload.g.kt',
-    kotlinOptions: KotlinOptions(package: 'app.alextran.immich.upload', includeErrorClass: true),
+    kotlinOut:
+        'android/app/src/main/kotlin/app/alextran/immich/upload/ResumableUpload.g.kt',
+    kotlinOptions: KotlinOptions(
+      package: 'app.alextran.immich.upload',
+      includeErrorClass: true,
+    ),
     dartOptions: DartOptions(),
     dartPackageName: 'immich_mobile',
   ),
 )
-enum ResumableUploadState { queued, running, paused, completed, failed, cancelled, unsupported }
+enum ResumableUploadState {
+  queued,
+  running,
+  paused,
+  completed,
+  failed,
+  cancelled,
+  unsupported,
+}
 
 class ResumableUploadRequest {
   final String clientTaskId;
@@ -60,7 +72,11 @@ class ResumableUploadProgress {
   final int offset;
   final int totalBytes;
 
-  const ResumableUploadProgress({required this.clientTaskId, required this.offset, required this.totalBytes});
+  const ResumableUploadProgress({
+    required this.clientTaskId,
+    required this.offset,
+    required this.totalBytes,
+  });
 }
 
 @HostApi()

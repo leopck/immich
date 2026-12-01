@@ -2,10 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/asset/asset_metadata.model.dart';
-import 'package:immich_mobile/domain/models/asset/base_asset.model.dart' hide AssetVisibility;
+import 'package:immich_mobile/domain/models/asset/base_asset.model.dart'
+    hide AssetVisibility;
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/domain/services/asset.service.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
@@ -29,12 +29,18 @@ import 'package:photo_manager/photo_manager.dart' show PMProgressHandler;
 
 /// Callbacks for upload progress and status updates
 class UploadCallbacks {
-  final void Function(String id, String filename, int bytes, int totalBytes)? onProgress;
+  final void Function(String id, String filename, int bytes, int totalBytes)?
+  onProgress;
   final void Function(String localId, String remoteId)? onSuccess;
   final void Function(String id, String errorMessage)? onError;
   final void Function(String id, double progress)? onICloudProgress;
 
-  const UploadCallbacks({this.onProgress, this.onSuccess, this.onError, this.onICloudProgress});
+  const UploadCallbacks({
+    this.onProgress,
+    this.onSuccess,
+    this.onError,
+    this.onICloudProgress,
+  });
 }
 
 final foregroundUploadServiceProvider = Provider((ref) {
@@ -74,11 +80,16 @@ class ForegroundUploadService {
 
   bool shouldAbortUpload = false;
 
-  Future<({int total, int remainder, int processing})> getBackupCounts(String userId) {
+  Future<({int total, int remainder, int processing})> getBackupCounts(
+    String userId,
+  ) {
     return _backupRepository.getAllCounts(userId);
   }
 
-  Future<List<LocalAsset>> getBackupCandidates(String userId, {bool onlyHashed = true}) {
+  Future<List<LocalAsset>> getBackupCandidates(
+    String userId, {
+    bool onlyHashed = true,
+  }) {
     return _backupRepository.getCandidates(userId, onlyHashed: onlyHashed);
   }
 
@@ -96,10 +107,17 @@ class ForegroundUploadService {
 
     final networkCapabilities = await _connectivityApi.getCapabilities();
     final hasWifi = networkCapabilities.isUnmetered;
-    _logger.info('Network capabilities: $networkCapabilities, hasWifi/isUnmetered: $hasWifi');
+    _logger.info(
+      'Network capabilities: $networkCapabilities, hasWifi/isUnmetered: $hasWifi',
+    );
 
     if (useSequentialUpload) {
-      await _uploadSequentially(items: candidates, cancelToken: cancelToken, hasWifi: hasWifi, callbacks: callbacks);
+      await _uploadSequentially(
+        items: candidates,
+        cancelToken: cancelToken,
+        hasWifi: hasWifi,
+        callbacks: callbacks,
+      );
     } else {
       await _executeWithWorkerPool<LocalAsset>(
         items: candidates,
@@ -108,7 +126,8 @@ class ForegroundUploadService {
           final requireWifi = _shouldRequireWiFi(asset);
           return requireWifi && !hasWifi;
         },
-        processItem: (asset) => uploadSingleAsset(asset, cancelToken, callbacks: callbacks),
+        processItem: (asset) =>
+            uploadSingleAsset(asset, cancelToken, callbacks: callbacks),
       );
     }
   }
@@ -130,7 +149,9 @@ class ForegroundUploadService {
 
       final requireWifi = _shouldRequireWiFi(asset);
       if (requireWifi && !hasWifi) {
-        _logger.warning('Skipping upload for ${asset.id} because it requires WiFi');
+        _logger.warning(
+          'Skipping upload for ${asset.id} because it requires WiFi',
+        );
         continue;
       }
 
@@ -151,7 +172,8 @@ class ForegroundUploadService {
     await _executeWithWorkerPool<LocalAsset>(
       items: localAssets,
       cancelToken: cancelToken,
-      processItem: (asset) => uploadSingleAsset(asset, cancelToken, callbacks: callbacks),
+      processItem: (asset) =>
+          uploadSingleAsset(asset, cancelToken, callbacks: callbacks),
     );
   }
 
@@ -176,13 +198,17 @@ class ForegroundUploadService {
           file,
           deviceAssetId: fileId,
           cancelToken: cancelToken,
-          onProgress: (bytes, totalBytes) => onProgress?.call(fileId, bytes, totalBytes),
+          onProgress: (bytes, totalBytes) =>
+              onProgress?.call(fileId, bytes, totalBytes),
         );
 
         if (result.isSuccess) {
           onSuccess?.call(fileId, result.remoteAssetId!);
         } else if (!result.isCancelled && result.errorMessage != null) {
-          _logger.warning("Error(${result.statusCode}) uploading $fileId", result.error ?? result.errorMessage);
+          _logger.warning(
+            "Error(${result.statusCode}) uploading $fileId",
+            result.error ?? result.errorMessage,
+          );
           onError?.call(fileId, result.errorMessage!);
         }
       },
@@ -214,7 +240,8 @@ class ForegroundUploadService {
 
     Future<void> worker() async {
       while (true) {
-        if (shouldAbortUpload || (cancelToken != null && cancelToken.isCompleted)) {
+        if (shouldAbortUpload ||
+            (cancelToken != null && cancelToken.isCompleted)) {
           break;
         }
 
@@ -242,7 +269,6 @@ class ForegroundUploadService {
     await Future.wait(workerFutures);
   }
 
-  @visibleForTesting
   Future<void> uploadSingleAsset(
     LocalAsset asset,
     Completer<void>? cancelToken, {
@@ -268,7 +294,8 @@ class ForegroundUploadService {
         return;
       }
 
-      final isAvailableLocally = await _storageRepository.isAssetAvailableLocally(asset.id);
+      final isAvailableLocally = await _storageRepository
+          .isAssetAvailableLocally(asset.id);
 
       if (!isAvailableLocally && CurrentPlatform.isIOS) {
         _logger.info("Loading iCloud asset ${asset.id} - ${asset.name}");
@@ -283,7 +310,10 @@ class ForegroundUploadService {
         });
 
         try {
-          file = await _storageRepository.loadFileFromCloud(asset.id, progressHandler: progressHandler);
+          file = await _storageRepository.loadFileFromCloud(
+            asset.id,
+            progressHandler: progressHandler,
+          );
           if (entity.isLivePhoto) {
             livePhotoFile = await _storageRepository.loadMotionFileFromCloud(
               asset.id,
@@ -306,25 +336,38 @@ class ForegroundUploadService {
         if (entity.isLivePhoto) {
           livePhotoFile = await _storageRepository.getMotionFileForAsset(asset);
           if (livePhotoFile == null) {
-            _logger.warning("Failed to obtain motion part of the livePhoto - ${asset.name}");
+            _logger.warning(
+              "Failed to obtain motion part of the livePhoto - ${asset.name}",
+            );
             callbacks.onError?.call(asset.localId!, assetNotFoundOnDevice);
           }
         }
       }
 
       if (file == null) {
-        _logger.warning("Failed to obtain file from iCloud for asset ${asset.id} - ${asset.name}");
+        _logger.warning(
+          "Failed to obtain file from iCloud for asset ${asset.id} - ${asset.name}",
+        );
         callbacks.onError?.call(asset.localId!, t.asset_not_found_on_icloud);
         return;
       }
 
-      final fileName = await _assetMediaRepository.getOriginalFilename(asset.id) ?? asset.name;
+      final fileName =
+          await _assetMediaRepository.getOriginalFilename(asset.id) ??
+          asset.name;
       // Some apps (e.g. DJI/Fusion) return names without an extension; fall back to the asset name for those.
-      final extension = p.extension(file.path).isNotEmpty ? p.extension(file.path) : p.extension(asset.name);
+      final extension = p.extension(file.path).isNotEmpty
+          ? p.extension(file.path)
+          : p.extension(asset.name);
       final originalFileName = p.setExtension(fileName, extension);
       if (await _backupRepository.markIfUnsupported(asset.id, extension)) {
-        _logger.info("Skipping ${asset.id}, the server does not accept $originalFileName");
-        callbacks.onError?.call(asset.localId!, t.unsupported_file_type(file: originalFileName, type: extension));
+        _logger.info(
+          "Skipping ${asset.id}, the server does not accept $originalFileName",
+        );
+        callbacks.onError?.call(
+          asset.localId!,
+          t.unsupported_file_type(file: originalFileName, type: extension),
+        );
         return;
       }
 
@@ -343,7 +386,10 @@ class ForegroundUploadService {
       // Upload live photo video first if available
       String? livePhotoVideoId;
       if (entity.isLivePhoto && livePhotoFile != null) {
-        final livePhotoTitle = p.setExtension(originalFileName, p.extension(livePhotoFile.path));
+        final livePhotoTitle = p.setExtension(
+          originalFileName,
+          p.extension(livePhotoFile.path),
+        );
 
         final onProgress = callbacks.onProgress;
         final livePhotoResult = await _uploadRepository.uploadFile(
@@ -353,14 +399,20 @@ class ForegroundUploadService {
           fields: {...fields, 'visibility': AssetVisibility.hidden.toString()},
           cancelToken: cancelToken,
           onProgress: onProgress != null
-              ? (bytes, totalBytes) => onProgress(asset.localId!, livePhotoTitle, bytes, totalBytes)
+              ? (bytes, totalBytes) => onProgress(
+                  asset.localId!,
+                  livePhotoTitle,
+                  bytes,
+                  totalBytes,
+                )
               : null,
           logContext: 'livePhotoVideo[${asset.localId}]',
           localId: '${asset.localId!}:livePhotoVideo',
           requiresWifi: _shouldRequireWiFi(asset),
         );
 
-        if (livePhotoResult.isSuccess && livePhotoResult.remoteAssetId != null) {
+        if (livePhotoResult.isSuccess &&
+            livePhotoResult.remoteAssetId != null) {
           livePhotoVideoId = livePhotoResult.remoteAssetId;
         }
       }
@@ -392,7 +444,12 @@ class ForegroundUploadService {
         fields: fields,
         cancelToken: cancelToken,
         onProgress: onProgress != null
-            ? (bytes, totalBytes) => onProgress(asset.localId!, originalFileName, bytes, totalBytes)
+            ? (bytes, totalBytes) => onProgress(
+                asset.localId!,
+                originalFileName,
+                bytes,
+                totalBytes,
+              )
             : null,
         logContext: 'asset[${asset.localId}]',
         localId: '${asset.localId!}:asset',
@@ -432,10 +489,18 @@ class ForegroundUploadService {
     }
   }
 
-  Future<void> _handleUploadSuccess(LocalAsset asset, String remoteId, UploadCallbacks callbacks) async {
+  Future<void> _handleUploadSuccess(
+    LocalAsset asset,
+    String remoteId,
+    UploadCallbacks callbacks,
+  ) async {
     callbacks.onSuccess?.call(asset.localId!, remoteId);
     try {
-      await _assetService.stackEditedUpload(asset.localId!, remoteId, asset.checksum);
+      await _assetService.stackEditedUpload(
+        asset.localId!,
+        remoteId,
+        asset.checksum,
+      );
     } catch (error) {
       _logger.warning("Failed to stack the upload of ${asset.localId}: $error");
     }

@@ -35,12 +35,14 @@ class _SessionServer {
     final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final server = _SessionServer(httpServer);
     httpServer.listen((request) => unawaited(server._route(request)));
-    server.endpoint = 'http://${httpServer.address.address}:${httpServer.port}/api';
+    server.endpoint =
+        'http://${httpServer.address.address}:${httpServer.port}/api';
     return server;
   }
 
   Future<void> _route(HttpRequest request) async {
-    if (request.method == 'POST' && request.uri.path == '/api/assets/upload-session') {
+    if (request.method == 'POST' &&
+        request.uri.path == '/api/assets/upload-session') {
       final body = await utf8.decoder.bind(request).join();
       creations.add(jsonDecode(body) as Map<String, dynamic>);
       return _json(request, HttpStatus.created, {
@@ -50,7 +52,8 @@ class _SessionServer {
         'status': 'active',
       });
     }
-    if (request.method == 'HEAD' && request.uri.path == '/api/assets/upload-session/$sessionId') {
+    if (request.method == 'HEAD' &&
+        request.uri.path == '/api/assets/upload-session/$sessionId') {
       request.response.statusCode = HttpStatus.noContent;
       request.response.headers
         ..set('Upload-Offset', stored.length)
@@ -58,10 +61,14 @@ class _SessionServer {
         ..set('Cache-Control', 'no-store');
       return request.response.close();
     }
-    if (request.method == 'PATCH' && request.uri.path == '/api/assets/upload-session/$sessionId') {
+    if (request.method == 'PATCH' &&
+        request.uri.path == '/api/assets/upload-session/$sessionId') {
       final offset = int.parse(request.headers.value('Upload-Offset')!);
       appendOffsets.add(offset);
-      final chunk = await request.fold<BytesBuilder>(BytesBuilder(copy: false), (bytes, part) => bytes..add(part));
+      final chunk = await request.fold<BytesBuilder>(
+        BytesBuilder(copy: false),
+        (bytes, part) => bytes..add(part),
+      );
       if (conflicts < nextConflict) {
         conflicts++;
         request.response.statusCode = HttpStatus.conflict;
@@ -79,13 +86,20 @@ class _SessionServer {
         request.response.headers.set('Upload-Offset', stored.length);
         return request.response.close();
       }
-      return _json(request, HttpStatus.ok, {'id': 'integration-asset', 'status': 'created'});
+      return _json(request, HttpStatus.ok, {
+        'id': 'integration-asset',
+        'status': 'created',
+      });
     }
     request.response.statusCode = HttpStatus.notFound;
     return request.response.close();
   }
 
-  Future<void> _json(HttpRequest request, int status, Map<String, Object?> body) async {
+  Future<void> _json(
+    HttpRequest request,
+    int status,
+    Map<String, Object?> body,
+  ) async {
     request.response
       ..statusCode = status
       ..headers.contentType = ContentType.json
@@ -151,7 +165,9 @@ void main() {
     requiresWifi: false,
   );
 
-  testWidgets('streams all chunks and reports cumulative native progress', (tester) async {
+  testWidgets('streams all chunks and reports cumulative native progress', (
+    tester,
+  ) async {
     final result = await api.upload(request('multi-chunk'));
 
     expect(result.state, ResumableUploadState.completed);
@@ -161,21 +177,40 @@ void main() {
     expect(server.creations, hasLength(1));
     expect(server.creations.single['duration'], 1250);
     expect(server.creations.single['isFavorite'], false);
-    expect(events.progress.map((event) => event.offset), containsAll([1024, 2048, 2500]));
+    expect(
+      events.progress.map((event) => event.offset),
+      containsAll([1024, 2048, 2500]),
+    );
     expect(events.progress.last.offset, 2500);
-    expect(events.completions.map((event) => event.clientTaskId), contains('multi-chunk'));
+    expect(
+      events.completions.map((event) => event.clientTaskId),
+      contains('multi-chunk'),
+    );
   });
 
-  testWidgets('joining a duplicate task creates one native session', (tester) async {
-    final results = await Future.wait([api.upload(request('joined')), api.upload(request('joined'))]);
+  testWidgets('joining a duplicate task creates one native session', (
+    tester,
+  ) async {
+    final results = await Future.wait([
+      api.upload(request('joined')),
+      api.upload(request('joined')),
+    ]);
 
-    expect(results.map((result) => result.state), [ResumableUploadState.completed, ResumableUploadState.completed]);
-    expect(results.map((result) => result.assetId), ['integration-asset', 'integration-asset']);
+    expect(results.map((result) => result.state), [
+      ResumableUploadState.completed,
+      ResumableUploadState.completed,
+    ]);
+    expect(results.map((result) => result.assetId), [
+      'integration-asset',
+      'integration-asset',
+    ]);
     expect(server.appendOffsets, [0, 1024, 2048]);
     expect(server.creations, hasLength(1));
   });
 
-  testWidgets('offset conflict reconciles before appending again', (tester) async {
+  testWidgets('offset conflict reconciles before appending again', (
+    tester,
+  ) async {
     server.nextConflict = 1;
 
     final result = await api.upload(request('conflict'));

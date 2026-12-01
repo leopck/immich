@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:convert/convert.dart';
 import 'package:crypto/crypto.dart';
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
@@ -12,10 +13,12 @@ class ResumableUploadRepository extends ResumableUploadEventApi {
   static final _sha1Pattern = RegExp(r'^[0-9a-f]{40}$');
 
   final ResumableUploadApi _api;
-  final Map<String, Map<int, void Function(int bytes, int totalBytes)>> _progressCallbacks = {};
+  final Map<String, Map<int, void Function(int bytes, int totalBytes)>>
+  _progressCallbacks = {};
   var _nextCallbackId = 0;
 
-  ResumableUploadRepository({ResumableUploadApi? api}) : _api = api ?? ResumableUploadApi() {
+  ResumableUploadRepository({ResumableUploadApi? api})
+    : _api = api ?? ResumableUploadApi() {
     ResumableUploadEventApi.setUp(this);
   }
 
@@ -34,7 +37,17 @@ class ResumableUploadRepository extends ResumableUploadEventApi {
     final userId = Store.tryGet(StoreKey.currentUser)?.id;
     final deviceId = Store.get(StoreKey.deviceId);
     final clientTaskId = sha1
-        .convert(utf8.encode(jsonEncode([serverEndpoint, userId, deviceId, localId, fileChecksum])))
+        .convert(
+          utf8.encode(
+            jsonEncode([
+              serverEndpoint,
+              userId,
+              deviceId,
+              localId,
+              fileChecksum,
+            ]),
+          ),
+        )
         .toString();
 
     if (cancelToken?.isCompleted ?? false) {
@@ -94,12 +107,16 @@ class ResumableUploadRepository extends ResumableUploadEventApi {
     _progressCallbacks.remove(result.clientTaskId);
   }
 
-  int? _registerProgress(String clientTaskId, void Function(int bytes, int totalBytes)? onProgress) {
+  int? _registerProgress(
+    String clientTaskId,
+    void Function(int bytes, int totalBytes)? onProgress,
+  ) {
     if (onProgress == null) {
       return null;
     }
     final callbackId = _nextCallbackId++;
-    _progressCallbacks.putIfAbsent(clientTaskId, () => {})[callbackId] = onProgress;
+    _progressCallbacks.putIfAbsent(clientTaskId, () => {})[callbackId] =
+        onProgress;
     return callbackId;
   }
 
