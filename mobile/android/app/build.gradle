@@ -101,6 +101,7 @@ dependencies {
   implementation libs.credentials.play.services.auth
   androidTestImplementation libs.androidx.test.ext.junit
   androidTestImplementation libs.androidx.test.runner
+  androidTestImplementation libs.junit4
   androidTestImplementation libs.mockwebserver
 
   ksp libs.glide.ksp
