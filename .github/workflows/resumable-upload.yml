@@ -47,11 +47,7 @@ jobs:
       - name: Verify generated output is committed
         working-directory: ${{ github.workspace }}
         run: |
-          pwd
-          printf 'GIT_DIR=%s; GIT_WORK_TREE=%s; GIT_CEILING_DIRECTORIES=%s\n' "${GIT_DIR-}" "${GIT_WORK_TREE-}" "${GIT_CEILING_DIRECTORIES-}"
-          ls -ld .git
-          git rev-parse --show-toplevel
-          git diff --exit-code
+          git -c safe.directory="$GITHUB_WORKSPACE" diff --exit-code
 
   api-e2e:
     name: API end-to-end tests
@@ -120,18 +116,27 @@ jobs:
           working_directory: ./mobile
       - name: Trust project tool configuration
         run: mise trust "$GITHUB_WORKSPACE/mise.toml"
-      - name: Cache the verified SQLite Linux library
+      - name: Cache verified SQLite native libraries
         env:
           GH_TOKEN: ${{ github.token }}
-          SQLITE_ASSET_SHA256: 0a65852703763619a7a34633b4959b3b86c4103804a4dfe4e8b27b5de1c0647b
         run: |
-          cache=mobile/.dart_tool/hooks_runner/shared/sqlite3/build/download-${SQLITE_ASSET_SHA256:0:8}
-          mkdir -p "$cache"
-          gh api -H "Accept: application/octet-stream" \
-            repos/simolus3/sqlite3.dart/releases/assets/712731978 \
-            > "$cache/libsqlite3.so.tmp"
-          printf '%s  %s\n' "$SQLITE_ASSET_SHA256" "$cache/libsqlite3.so.tmp" | sha256sum --check
-          mv "$cache/libsqlite3.so.tmp" "$cache/libsqlite3.so"
+          # The package rehashes these files before using its shared cache.
+          for asset in \
+            linux-x64:712731978:0a65852703763619a7a34633b4959b3b86c4103804a4dfe4e8b27b5de1c0647b \
+            android-arm:712731878:f33868d94e80992af137c7cf046a99406800f15434e289733cf472346be00ed4 \
+            android-arm64:712731911:e684ef8646ffd48b95bae58bf29c55ffd85acebac2a7118ffde9fd02df37d629 \
+            android-x64:712731967:ff28e78c5b790b3eafc15ceface32c3f5626ef80f622a726c60b0b802825699a
+          do
+            IFS=: read -r platform asset_id checksum <<< "$asset"
+            cache=mobile/.dart_tool/hooks_runner/shared/sqlite3/build/download-${checksum:0:8}
+            mkdir -p "$cache"
+            printf 'Verifying the official SQLite asset for %s\n' "$platform"
+            gh api -H "Accept: application/octet-stream" \
+              "repos/simolus3/sqlite3.dart/releases/assets/$asset_id" \
+              > "$cache/libsqlite3.so.tmp"
+            printf '%s  %s\n' "$checksum" "$cache/libsqlite3.so.tmp" | sha256sum --check
+            mv "$cache/libsqlite3.so.tmp" "$cache/libsqlite3.so"
+          done
       - name: Install dependencies
         run: mise //mobile:install:ci
       - name: Run code generation
