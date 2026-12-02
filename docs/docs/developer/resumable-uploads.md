@@ -105,8 +105,21 @@ Live Photo video larger than 50 MiB. Smaller background files keep the existing
 
 ## Verification
 
-The fork has a dedicated GitHub Actions workflow at
-`.github/workflows/resumable-upload.yml`. It covers server checks, API
-end-to-end tests, Android emulator integration tests, and iOS Simulator tests.
+Run local project checks from the repository root:
+
+```bash
+mise //server:ci-unit
+mise //mobile:analyze:dart
+mise //mobile:test
+```
+
+After server API changes, regenerate clients with `mise //:open-api` and check
+migration order with `mise //server:migrations verify-order`.
+
+For Android instrumentation tests, use a connected Android emulator or device
+and run `./gradlew app:connectedDebugAndroidTest` from `mobile/android`.
+For iPhone simulator checks, use a Mac with Xcode 27.1 and the
+`integration_test/resumable_upload_test.dart` integration test.
+
 A real Cloudflare deployment still needs a separate acceptance test after the
 matching server and mobile clients are installed.

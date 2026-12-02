@@ -81,9 +81,9 @@ flutter build apk --debug
 
 Return to the repository root with `cd ..` before other commands.
 
-The `Resumable Upload Verification` GitHub Actions workflow also uploads a debug
-APK artifact after its build and emulator checks. Install that artifact or your
-own build using the normal Android sideload process.
+The APK is written to `build/app/outputs/flutter-apk/app-debug.apk` when run
+from `mobile`. Install that file with `adb install` or the normal Android
+sideload process. Android builds and emulator tests require an Android SDK.
 
 Use your Cloudflare URL as the server endpoint in the app. Enable the same backup
 settings and operating-system permissions used by the official app.
@@ -93,9 +93,8 @@ Foreground and background backups use the resumable engine for every file size.
 
 ## iOS
 
-Build and sign from a Mac with an active Flutter setup and an Xcode SDK that
-supports the existing iOS 27.1 APIs. The public CI workflow uses Apple's `xcode-27`
-preview image:
+Build and sign from a Mac with an active Flutter setup and Xcode 27.1, as
+required by the existing UI APIs:
 ```bash
 mise //mobile:checkout
 open mobile/ios/Runner.xcworkspace
@@ -114,8 +113,14 @@ network access. Native background URLSession jobs preserve chunk progress when
 the app is suspended or relaunched, but the operating system does not guarantee
 immediate completion.
 
-The GitHub Actions workflow builds and tests the iOS code on a macOS Simulator.
-It does not publish a signed iPhone app.
+For simulator testing, boot an iPhone simulator on the Mac, then run:
+
+```bash
+cd mobile
+flutter test integration_test/resumable_upload_test.dart -d <simulator-id>
+```
+
+Linux can run the Dart checks, but cannot build Xcode or iOS simulator targets.
 
 ## Check your deployment
 
