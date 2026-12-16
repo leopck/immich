@@ -43,6 +43,7 @@ android {
     versionCode flutter.versionCode
     versionName flutter.versionName
     resValue "string", "app_name", "Immich"
+    testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
   }
 
   signingConfigs {
@@ -95,6 +96,10 @@ dependencies {
   implementation libs.guava
   implementation libs.glide
   implementation libs.kotlinx.serialization.json
+  androidTestImplementation libs.androidx.test.ext.junit
+  androidTestImplementation libs.androidx.test.runner
+  androidTestImplementation libs.junit4
+  androidTestImplementation libs.mockwebserver
 
   ksp libs.glide.ksp
   coreLibraryDesugaring libs.desugar.jdk.libs

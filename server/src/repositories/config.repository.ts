@@ -118,6 +118,10 @@ export interface EnvData {
     ignoreMountCheckErrors: boolean;
     mediaLocation?: string;
   };
+  upload: {
+    chunkSizeBytes: number;
+    sessionTtlHours: number;
+  };
 
   workers: ImmichWorker[];
 
@@ -387,6 +391,11 @@ const getEnv = (): EnvData => {
     storage: {
       ignoreMountCheckErrors: !!dto.IMMICH_IGNORE_MOUNT_CHECK_ERRORS,
       mediaLocation: dto.IMMICH_MEDIA_LOCATION,
+    },
+
+    upload: {
+      chunkSizeBytes: dto.IMMICH_UPLOAD_CHUNK_SIZE_BYTES || 50 * 1024 * 1024,
+      sessionTtlHours: dto.IMMICH_UPLOAD_SESSION_TTL_HOURS || 72,
     },
 
     telemetry: {

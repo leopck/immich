@@ -90,6 +90,11 @@ export const envData: EnvData = {
     ignoreMountCheckErrors: false,
   },
 
+  upload: {
+    chunkSizeBytes: 50 * 1024 * 1024,
+    sessionTtlHours: 72,
+  },
+
   telemetry: {
     apiPort: 8081,
     microservicesPort: 8082,

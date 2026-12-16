@@ -1,0 +1,197 @@
+package app.alextran.immich.upload
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.File
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class OkHttpResumableUploadTransportTest {
+  @Test
+  fun streamsMultipleChunksWithAuthenticationAndOffsets() {
+    val server = MockWebServer()
+    server.start()
+    try {
+      server.enqueue(
+        MockResponse()
+          .setResponseCode(200)
+          .setHeader("Content-Type", "application/json")
+          .setBody("{\"sessionId\":\"session\",\"chunkSize\":3,\"offset\":0,\"status\":\"active\"}")
+      )
+      server.enqueue(MockResponse().setResponseCode(204).setHeader("Upload-Offset", "3"))
+      server.enqueue(
+        MockResponse()
+          .setResponseCode(200)
+          .setHeader("Content-Type", "application/json")
+          .setBody("{\"id\":\"asset\",\"status\":\"created\"}")
+      )
+      val file = File.createTempFile("http", ".jpg", uploadTestContext().cacheDir).apply {
+        writeBytes(byteArrayOf(1, 2, 3, 4, 5, 6))
+        deleteOnExit()
+      }
+      val store = newUploadTestStore()
+      val request = nativeUploadRequest(file, endpoint = server.url("/api").toString())
+      store.beginUpload(request)
+
+      val result = ResumableUploadEngine(
+        store,
+        OkHttpResumableUploadTransport(OkHttpClient()),
+      ).execute("task")
+
+      assertEquals(NativeUploadState.COMPLETED, result.state)
+      assertEquals("asset", result.assetId)
+      val create = server.takeRequest(5, TimeUnit.SECONDS)!!
+      val createBody = create.body.readUtf8()
+      assertEquals("POST", create.method)
+      assertEquals("/api/assets/upload-session", create.path)
+      assertEquals("test-token", create.getHeader("Authorization"))
+      assertEquals("custom-value", create.getHeader("X-Custom"))
+      val createJson = kotlinx.serialization.json.Json.parseToJsonElement(createBody).jsonObject
+      assertEquals(file.name, createJson.getValue("filename").jsonPrimitive.content)
+      assertTrue(createJson.getValue("isFavorite").jsonPrimitive.content == "true")
+      assertEquals(123L, createJson.getValue("duration").jsonPrimitive.long)
+      assertTrue(!createJson.containsKey("deviceAssetId"))
+      assertTrue(!createJson.containsKey("deviceId"))
+
+      val first = server.takeRequest(5, TimeUnit.SECONDS)!!
+      val second = server.takeRequest(5, TimeUnit.SECONDS)!!
+      assertEquals("PATCH", first.method)
+      assertEquals("application/offset+octet-stream", first.getHeader("Content-Type"))
+      assertEquals("0", first.getHeader("Upload-Offset"))
+      assertEquals("3", first.getHeader("Content-Length"))
+      assertEquals("test-token", first.getHeader("Authorization"))
+      assertEquals("custom-value", first.getHeader("X-Custom"))
+      assertEquals("3", second.getHeader("Upload-Offset"))
+      assertEquals("3", second.getHeader("Content-Length"))
+      assertEquals("010203", first.body.readByteString().hex())
+      assertEquals("040506", second.body.readByteString().hex())
+      assertEquals("/api/assets/upload-session/session", first.path)
+      assertEquals("/api/assets/upload-session/session", second.path)
+    } finally {
+      server.shutdown()
+    }
+  }
+
+  @Test
+  fun createNotFoundIsUnsupportedButExpiredInspectRecovers() {
+    val createServer = MockWebServer()
+    createServer.start()
+    try {
+      createServer.enqueue(MockResponse().setResponseCode(404))
+      val file = File.createTempFile("unsupported", ".jpg", uploadTestContext().cacheDir).apply {
+        writeBytes(byteArrayOf(1))
+        deleteOnExit()
+      }
+      val store = newUploadTestStore()
+      store.beginUpload(nativeUploadRequest(file, endpoint = createServer.url("/api").toString()))
+      val result = ResumableUploadEngine(
+        store,
+        OkHttpResumableUploadTransport(OkHttpClient()),
+      ).execute("task")
+      assertEquals(NativeUploadState.UNSUPPORTED, result.state)
+      assertEquals(1, createServer.requestCount)
+    } finally {
+      createServer.shutdown()
+    }
+
+    for (statusCode in listOf(404, 410)) {
+      val inspectServer = MockWebServer()
+      inspectServer.start()
+      try {
+        inspectServer.enqueue(MockResponse().setResponseCode(statusCode))
+        inspectServer.enqueue(
+          MockResponse()
+            .setResponseCode(201)
+            .setHeader("Content-Type", "application/json")
+            .setBody("{\"sessionId\":\"new-session\",\"chunkSize\":2,\"offset\":0,\"status\":\"active\"}")
+        )
+        inspectServer.enqueue(MockResponse().setResponseCode(204).setHeader("Upload-Offset", "2"))
+        inspectServer.enqueue(
+          MockResponse()
+            .setResponseCode(200)
+            .setHeader("Content-Type", "application/json")
+            .setBody("{\"id\":\"recovered-asset\",\"status\":\"created\"}")
+        )
+        val file = File.createTempFile("inspect-$statusCode", ".jpg", uploadTestContext().cacheDir).apply {
+          writeBytes(byteArrayOf(1, 2, 3))
+          deleteOnExit()
+        }
+        val store = newUploadTestStore()
+        store.beginUpload(nativeUploadRequest(file, endpoint = inspectServer.url("/api").toString()))
+        store.updateSession("task", "expired-session", 2, 2)
+
+        val result = ResumableUploadEngine(
+          store,
+          OkHttpResumableUploadTransport(OkHttpClient()),
+        ).execute("task")
+
+        assertEquals(NativeUploadState.COMPLETED, result.state)
+        assertEquals("recovered-asset", result.assetId)
+        assertEquals(3L, result.offset)
+        assertEquals("new-session", store.task("task")?.sessionId)
+        assertEquals(4, inspectServer.requestCount)
+        val inspection = inspectServer.takeRequest(5, TimeUnit.SECONDS)!!
+        val creation = inspectServer.takeRequest(5, TimeUnit.SECONDS)!!
+        val first = inspectServer.takeRequest(5, TimeUnit.SECONDS)!!
+        val second = inspectServer.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("HEAD", inspection.method)
+        assertEquals("POST", creation.method)
+        assertEquals(listOf("0", "2"), listOf(first.getHeader("Upload-Offset"), second.getHeader("Upload-Offset")))
+        assertEquals("/api/assets/upload-session/new-session", first.path)
+        assertEquals("0102", first.body.readByteString().hex())
+        assertEquals("03", second.body.readByteString().hex())
+      } finally {
+        inspectServer.shutdown()
+      }
+    }
+  }
+
+
+  @Test
+  fun cancellingActiveCallPreservesSessionWithoutDeleteRequest() {
+    val server = MockWebServer()
+    server.start()
+    val executor = Executors.newSingleThreadExecutor()
+    try {
+      server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+      val file = File.createTempFile("cancel", ".jpg", uploadTestContext().cacheDir).apply {
+        writeBytes(byteArrayOf(1, 2, 3, 4))
+        deleteOnExit()
+      }
+      val store = newUploadTestStore()
+      store.beginUpload(nativeUploadRequest(file, endpoint = server.url("/api").toString()))
+      store.updateSession("task", "session", 2, 2)
+      store.updateResult("task", NativeUploadState.RUNNING)
+      val transport = OkHttpResumableUploadTransport(OkHttpClient())
+      val task = store.task("task")!!
+      val call = executor.submit<UploadInspection> { transport.inspect(task) }
+      val request = server.takeRequest(5, TimeUnit.SECONDS)!!
+
+      transport.cancel("task")
+      assertThrows(ExecutionException::class.java) { call.get(5, TimeUnit.SECONDS) }
+      val cancelled = store.cancel("task")
+
+      assertEquals("HEAD", request.method)
+      assertEquals(1, server.requestCount)
+      assertEquals("session", cancelled?.sessionId)
+      assertEquals(2L, cancelled?.result?.offset)
+      assertEquals(NativeUploadState.CANCELLED, cancelled?.result?.state)
+    } finally {
+      executor.shutdownNow()
+      server.shutdown()
+    }
+  }
+}

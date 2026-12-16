@@ -18,6 +18,7 @@ import { AssetEditRepository } from 'src/repositories/asset-edit.repository.js';
 import { AssetFileRepository } from 'src/repositories/asset-file.repository.js';
 import { AssetJobRepository } from 'src/repositories/asset-job.repository.js';
 import { AssetUploadRepository } from 'src/repositories/asset-upload.repository.js';
+import { AssetUploadSessionRepository } from 'src/repositories/asset-upload-session.repository.js';
 import { AssetRepository } from 'src/repositories/asset.repository.js';
 import { AuthChallengeRepository } from 'src/repositories/auth-challenge.repository.js';
 import { ClusterGroupRepository } from 'src/repositories/cluster-group.repository.js';
@@ -147,6 +148,7 @@ export const BASE_SERVICE_DEPENDENCIES = [
   WebAuthnRepository,
   WebsocketRepository,
   WorkflowRepository,
+  AssetUploadSessionRepository,
 ] as const;
 
 @Injectable()
@@ -217,6 +219,7 @@ export class BaseService {
     protected webAuthnRepository: WebAuthnRepository,
     protected websocketRepository: WebsocketRepository,
     protected workflowRepository: WorkflowRepository,
+    protected assetUploadSessionRepository: AssetUploadSessionRepository,
   ) {
     this.logger.setContext(this.constructor.name);
     this.storageCore = StorageCore.create(
@@ -296,6 +299,7 @@ export class BaseService {
       ctx.webAuthnRepository,
       ctx.websocketRepository,
       ctx.workflowRepository,
+      ctx.assetUploadSessionRepository,
     );
 
     service.logger.setContext(BaseService.name);

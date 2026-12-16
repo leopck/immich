@@ -31,6 +31,7 @@ import { AssetEditRepository } from 'src/repositories/asset-edit.repository.js';
 import { AssetFileRepository } from 'src/repositories/asset-file.repository.js';
 import { AssetJobRepository } from 'src/repositories/asset-job.repository.js';
 import { AssetUploadRepository } from 'src/repositories/asset-upload.repository.js';
+import { AssetUploadSessionRepository } from 'src/repositories/asset-upload-session.repository.js';
 import { AssetRepository } from 'src/repositories/asset.repository.js';
 import { AuthChallengeRepository } from 'src/repositories/auth-challenge.repository.js';
 import { ClusterGroupRepository } from 'src/repositories/cluster-group.repository.js';
@@ -256,6 +257,7 @@ export type ServiceOverrides = {
   app: AppRepository;
   apprise: AppriseRepository;
   asset: AssetRepository;
+  assetUploadSession: AssetUploadSessionRepository;
   assetEdit: AssetEditRepository;
   assetFile: AssetFileRepository;
   assetJob: AssetJobRepository;
@@ -349,6 +351,7 @@ export const getMocks = () => {
     album: automock(AlbumRepository, { strict: false }),
     albumUser: automock(AlbumUserRepository),
     asset: newAssetRepositoryMock(),
+    assetUploadSession: automock(AssetUploadSessionRepository),
     assetEdit: automock(AssetEditRepository),
     assetFile: automock(AssetFileRepository),
     assetJob: automock(AssetJobRepository),
@@ -498,6 +501,7 @@ export const newTestService = <T extends BaseService>(
     overrides.webAuthn || (mocks.webAuthn as As<WebAuthnRepository>),
     overrides.websocket || (mocks.websocket as As<WebsocketRepository>),
     overrides.workflow || (mocks.workflow as As<WorkflowRepository>),
+    overrides.assetUploadSession || (mocks.assetUploadSession as As<AssetUploadSessionRepository>),
   );
 
   return {

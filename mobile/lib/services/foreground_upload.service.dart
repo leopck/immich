@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/asset/asset_metadata.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart' hide AssetVisibility;
@@ -240,7 +239,6 @@ class ForegroundUploadService {
     await Future.wait(workerFutures);
   }
 
-  @visibleForTesting
   Future<void> uploadSingleAsset(
     LocalAsset asset,
     Completer<void>? cancelToken, {
@@ -349,6 +347,8 @@ class ForegroundUploadService {
               ? (bytes, totalBytes) => onProgress(asset.localId!, livePhotoTitle, bytes, totalBytes)
               : null,
           logContext: 'livePhotoVideo[${asset.localId}]',
+          localId: '${asset.localId!}:livePhotoVideo',
+          requiresWifi: _shouldRequireWiFi(asset),
         );
 
         if (livePhotoResult.isSuccess && livePhotoResult.remoteAssetId != null) {
@@ -386,6 +386,9 @@ class ForegroundUploadService {
             ? (bytes, totalBytes) => onProgress(asset.localId!, originalFileName, bytes, totalBytes)
             : null,
         logContext: 'asset[${asset.localId}]',
+        localId: '${asset.localId!}:asset',
+        checksum: asset.checksum,
+        requiresWifi: _shouldRequireWiFi(asset),
       );
 
       if (result.isSuccess && result.remoteAssetId != null) {
@@ -456,6 +459,8 @@ class ForegroundUploadService {
         cancelToken: cancelToken,
         onProgress: onProgress,
         logContext: 'shareIntent[$fileId]',
+        localId: '$fileId:share',
+        requiresWifi: false,
       );
     } catch (e) {
       return UploadResult.error(errorMessage: e.toString());

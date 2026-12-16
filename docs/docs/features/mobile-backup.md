@@ -54,6 +54,26 @@ When enabled, Immich automatically creates albums on the server that mirror the 
 
 This is a one-way sync from your device to the server. You can enable this feature at any time and use the **Reorganize into album** button to backfill existing uploads into their corresponding albums.
 
+## Resumable uploads in this fork
+
+Files larger than 50 MiB use resumable uploads when the matching server supports
+them. Each request contains at most 50 MiB of asset data. Large files can
+therefore pass through Cloudflare Free Tunnel without sending one oversized
+request.
+
+The server retains completed chunks. The app retries a failed chunk and asks the
+server for the current offset after a process interruption. It does not restart
+the entire asset from zero.
+
+- Android uses persistent WorkManager jobs for background chunks.
+- iOS uses native background URLSession jobs and restores the chunk queue.
+- Operating-system battery and network rules still affect when jobs run.
+- Smaller files and older servers continue using the original upload endpoint.
+
+Use matching versions of the fork's server and Android or iOS applications. A
+stock Immich server does not support these sessions. Abandoned sessions expire
+after 72 hours by default. Completed assets are not deleted by session cleanup.
+
 ## Platform specific features
 
 ### Android

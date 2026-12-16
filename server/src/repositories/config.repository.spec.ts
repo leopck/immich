@@ -28,6 +28,8 @@ const resetEnv = () => {
     'IMMICH_LOG_LEVEL',
     'IMMICH_MACHINE_LEARNING_ENABLED',
     'IMMICH_MACHINE_LEARNING_URL',
+    'IMMICH_UPLOAD_CHUNK_SIZE_BYTES',
+    'IMMICH_UPLOAD_SESSION_TTL_HOURS',
 
     'DB_URL',
     'DB_HOSTNAME',
@@ -166,6 +168,28 @@ describe('getEnv', () => {
       const { deprecatedConfigVariables } = getEnv();
 
       expect(deprecatedConfigVariables).toEqual([]);
+    });
+  });
+
+  describe('resumable uploads', () => {
+    it('uses safe defaults', () => {
+      expect(getEnv().upload).toEqual({ chunkSizeBytes: 50 * 1024 * 1024, sessionTtlHours: 72 });
+    });
+
+    it('allows small test chunks', () => {
+      process.env.IMMICH_UPLOAD_CHUNK_SIZE_BYTES = '1024';
+      process.env.IMMICH_UPLOAD_SESSION_TTL_HOURS = '1';
+      expect(getEnv().upload).toEqual({ chunkSizeBytes: 1024, sessionTtlHours: 1 });
+    });
+
+    it.each(['1023', String(90 * 1024 * 1024 + 1), '1.5'])('rejects chunk size %s', (value) => {
+      process.env.IMMICH_UPLOAD_CHUNK_SIZE_BYTES = value;
+      expect(() => getEnv()).toThrow('IMMICH_UPLOAD_CHUNK_SIZE_BYTES');
+    });
+
+    it.each(['0', '-1', '1.5'])('rejects session TTL %s', (value) => {
+      process.env.IMMICH_UPLOAD_SESSION_TTL_HOURS = value;
+      expect(() => getEnv()).toThrow('IMMICH_UPLOAD_SESSION_TTL_HOURS');
     });
   });
 
