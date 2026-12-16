@@ -761,6 +761,80 @@ describe(MediaService.name, () => {
       );
     });
 
+    it('should use Intel GPU VPP post-processing for SDR video thumbnails when DRI is available', async () => {
+      sut.videoInterfaces = { dri: ['renderD128'], mali: false };
+      const asset = AssetFactory.from({ type: AssetType.Video, originalPath: '/original/path.ext' }).exif().build();
+      mocks.systemMetadata.get.mockResolvedValue({
+        ffmpeg: { accel: TranscodeHardwareAcceleration.Qsv, accelDecode: true },
+      });
+      mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue({
+        ...getForGenerateThumbnail(asset),
+        ...probeStub.videoStream2160p,
+      });
+      await sut.handleGenerateThumbnails({ id: asset.id });
+
+      expect(mocks.media.getVideoFrame).toHaveBeenCalledWith(
+        '/original/path.ext',
+        expect.objectContaining({
+          inputOptions: [
+            '-hwaccel',
+            'qsv',
+            '-hwaccel_output_format',
+            'qsv',
+            '-qsv_device',
+            '/dev/dri/renderD128',
+            '-noautorotate',
+            '-threads',
+            '1',
+            '-skip_frame',
+            'nointra',
+          ],
+          outputOptions: expect.arrayContaining([
+            '-vf',
+            'vpp_qsv=w=2560:h=1440:scale_mode=hq:format=bgra:out_range=pc,hwdownload,format=bgra',
+          ]),
+          twoPass: false,
+        }),
+      );
+    });
+
+    it('should fall back to software thumbnail extraction when GPU thumbnail extraction fails', async () => {
+      sut.videoInterfaces = { dri: ['renderD128'], mali: false };
+      const asset = AssetFactory.from({ type: AssetType.Video, originalPath: '/original/path.ext' }).exif().build();
+      mocks.systemMetadata.get.mockResolvedValue({
+        ffmpeg: { accel: TranscodeHardwareAcceleration.Vaapi, accelDecode: true },
+      });
+      mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue({
+        ...getForGenerateThumbnail(asset),
+        ...probeStub.videoStream2160p,
+      });
+      mocks.media.getVideoFrame
+        .mockRejectedValueOnce(new Error('vaapi error'))
+        .mockResolvedValueOnce(Buffer.from('fallback-png'));
+
+      await sut.handleGenerateThumbnails({ id: asset.id });
+
+      expect(mocks.media.getVideoFrame).toHaveBeenCalledTimes(2);
+      expect(mocks.media.getVideoFrame).toHaveBeenNthCalledWith(
+        1,
+        '/original/path.ext',
+        expect.objectContaining({
+          inputOptions: expect.arrayContaining(['-hwaccel', 'vaapi', '-hwaccel_output_format', 'vaapi']),
+        }),
+      );
+      expect(mocks.media.getVideoFrame).toHaveBeenNthCalledWith(
+        2,
+        '/original/path.ext',
+        expect.objectContaining({
+          inputOptions: ['-skip_frame', 'nointra', '-sws_flags', 'accurate_rnd+full_chroma_int'],
+          outputOptions: expect.arrayContaining([
+            '-vf',
+            'scale=flags=accurate_rnd+full_chroma_int:out_range=pc,format=rgb48be',
+          ]),
+        }),
+      );
+    });
+
     it.each(Object.values(ImageFormat))('should generate an image preview in %s format', async (format) => {
       const asset = AssetFactory.from().exif().build();
       mocks.systemMetadata.get.mockResolvedValue({ image: { preview: { format } } });

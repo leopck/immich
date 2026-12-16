@@ -533,8 +533,31 @@ export class MediaService extends BaseService {
     });
     this.storageCore.ensureFolders(previewFile.path);
 
-    const command = ThumbnailConfig.create(ffmpeg).getCommand(TranscodeTarget.Video, videoStream, undefined, format);
-    const frame = await this.mediaRepository.getVideoFrame(asset.originalPath, command);
+    const thumbnailConfig = ThumbnailConfig.create(ffmpeg, {
+      interfaces: this.videoInterfaces,
+      previewSize: image.preview.size,
+      videoStream,
+    });
+    const command = thumbnailConfig.getCommand(TranscodeTarget.Video, videoStream, undefined, format);
+    let frame: Buffer;
+    try {
+      frame = await this.mediaRepository.getVideoFrame(asset.originalPath, command);
+    } catch (error: unknown) {
+      if (thumbnailConfig.constructor === ThumbnailConfig) {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `Hardware-accelerated thumbnail generation failed for asset ${asset.id}, falling back to software: ${message}`,
+      );
+      const fallbackCommand = ThumbnailConfig.create(ffmpeg).getCommand(
+        TranscodeTarget.Video,
+        videoStream,
+        undefined,
+        format,
+      );
+      frame = await this.mediaRepository.getVideoFrame(asset.originalPath, fallbackCommand);
+    }
     using bitmap = await this.mediaRepository.decodeImage(frame, {
       profile: image.colorspace,
       strict: process.env.IMMICH_PROCESS_INVALID_IMAGES !== 'true',
