@@ -9,6 +9,8 @@ from numpy.typing import NDArray
 from PIL import Image
 from pillow_jxl import JpegXLImagePlugin
 
+from immich_ml.models.gpu_preprocess import letterbox_rgb
+
 _PIL_RESAMPLING_METHODS = {resampling.name.lower(): resampling for resampling in Image.Resampling}
 _PUNCTUATION_TRANS = str.maketrans("", "", string.punctuation)
 
@@ -86,15 +88,7 @@ def widen(array: NDArray[Any]) -> NDArray[Any]:
 def letterbox(image: NDArray[np.uint8] | Image.Image, size: int) -> tuple[NDArray[np.uint8], float]:
     if isinstance(image, Image.Image):
         image = np.asarray(image)
-    height, width = image.shape[:2]
-    if height > width:
-        new_height, new_width = size, int(size * width / height)
-    else:
-        new_width, new_height = size, int(size * height / width)
-
-    canvas = np.zeros((size, size, 3), dtype=np.uint8)
-    cv2.resize(image, (new_width, new_height), dst=canvas[:new_height, :new_width])
-    return canvas, new_height / height
+    return letterbox_rgb(image, size)
 
 
 def ensure_dims(array: NDArray[np.float32], ndim: int) -> NDArray[np.float32]:

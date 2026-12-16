@@ -19,6 +19,7 @@ import orjson
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from numpy.typing import NDArray
 from onnxruntime.capi.onnxruntime_pybind11_state import InvalidProtobuf
 from PIL import Image
 from pytest import MonkeyPatch
@@ -494,6 +495,7 @@ class TestOrtSessions:
             {
                 "device_type": "GPU.0",
                 "cache_dir": "/cache/ViT-B-32__openai/textual/openvino/12.71.4-128eu/batch1",
+                "load_config": '{"GPU":{"CACHE_MODE":"OPTIMIZE_SPEED","PERFORMANCE_HINT":"THROUGHPUT"}}',
             },
             {"arena_extend_strategy": "kSameAsRequested"},
         ]
@@ -518,6 +520,7 @@ class TestOrtSessions:
             {
                 "device_type": "GPU.1",
                 "cache_dir": "/cache/ViT-B-32__openai/textual/openvino/12.71.4-128eu/batch1",
+                "load_config": '{"GPU":{"CACHE_MODE":"OPTIMIZE_SPEED","PERFORMANCE_HINT":"THROUGHPUT"}}',
                 **precision,
             }
         ]
@@ -2622,3 +2625,113 @@ class TestPredictionEndpoints:
             assert actual["box"][box] == pytest.approx(
                 expected["box"][8 * expected_line : 8 * expected_line + 8], abs=0.01
             )
+
+
+class TestGpuPreprocessAndIOBinding:
+    def test_letterbox_rgb_opencl_uses_umat_without_intermediate_readback(self, mocker: MockerFixture) -> None:
+        import cv2
+
+        from immich_ml.models import gpu_preprocess
+
+        mocker.patch.object(gpu_preprocess, "opencl_available", return_value=True)
+        umat_calls: list[str] = []
+
+        class FakeUMat:
+            def __init__(self, arr: NDArray[np.uint8]) -> None:
+                self.arr = arr
+
+            def get(self) -> NDArray[np.uint8]:
+                umat_calls.append("get")
+                return self.arr
+
+        def fake_umat(src: Any, *args: Any) -> FakeUMat:
+            umat_calls.append("umat")
+            if isinstance(src, FakeUMat):
+                return src
+            return FakeUMat(src)
+
+        def fake_resize(src: Any, dsize: tuple[int, int], **kwargs: Any) -> FakeUMat:
+            umat_calls.append("resize")
+            assert isinstance(src, FakeUMat)
+            return FakeUMat(np.zeros((dsize[1], dsize[0], 3), dtype=np.uint8))
+
+        def fake_pad(src: Any, top: int, bottom: int, left: int, right: int, border: int, value: Any) -> FakeUMat:
+            umat_calls.append("pad")
+            assert isinstance(src, FakeUMat)
+            h, w = src.arr.shape[:2]
+            return FakeUMat(np.zeros((h + top + bottom, w + left + right, 3), dtype=np.uint8))
+
+        mocker.patch.object(cv2, "UMat", side_effect=fake_umat)
+        mocker.patch.object(cv2, "resize", side_effect=fake_resize)
+        mocker.patch.object(cv2, "copyMakeBorder", side_effect=fake_pad)
+
+        canvas, scale = gpu_preprocess.letterbox_rgb(np.zeros((100, 200, 3), dtype=np.uint8), 64)
+        assert canvas.shape == (64, 64, 3)
+        assert scale == pytest.approx(32 / 100)
+        assert umat_calls == ["umat", "resize", "pad", "get"]
+
+    def test_warp_affine_batch_uploads_source_image_once_on_opencl(self, mocker: MockerFixture) -> None:
+        import cv2
+
+        from immich_ml.models import gpu_preprocess
+
+        mocker.patch.object(gpu_preprocess, "opencl_available", return_value=True)
+        uploads = 0
+
+        class FakeUMat:
+            def __init__(self, arr: NDArray[np.uint8]) -> None:
+                self.arr = arr
+
+            def get(self) -> NDArray[np.uint8]:
+                return self.arr
+
+        def fake_umat(src: Any) -> FakeUMat:
+            nonlocal uploads
+            uploads += 1
+            return FakeUMat(src)
+
+        def fake_warp(src: Any, matrix: NDArray[np.float32], dsize: tuple[int, int]) -> FakeUMat:
+            assert isinstance(src, FakeUMat)
+            return FakeUMat(np.full((dsize[1], dsize[0], 3), 7, dtype=np.uint8))
+
+        mocker.patch.object(cv2, "UMat", side_effect=fake_umat)
+        mocker.patch.object(cv2, "warpAffine", side_effect=fake_warp)
+
+        dst = np.zeros((3, 112, 112, 3), dtype=np.uint8)
+        matrices = [np.eye(2, 3, dtype=np.float32) for _ in range(3)]
+        gpu_preprocess.warp_affine_batch_rgb(np.zeros((240, 320, 3), dtype=np.uint8), matrices, 112, dst)
+
+        assert uploads == 1
+        assert int(dst[0, 0, 0, 0]) == 7
+        assert int(dst[2, 111, 111, 2]) == 7
+
+    def test_ort_graph_iobinding_runs_real_onnx_model(self, tmp_path: Path, mocker: MockerFixture) -> None:
+        import onnx
+        from onnx import TensorProto, helper
+
+        from immich_ml.sessions.ort import GraphSpec, OrtGraph
+
+        x = helper.make_tensor_value_info("image", TensorProto.UINT8, [1, 4, 4, 3])
+        y = helper.make_tensor_value_info("out", TensorProto.FLOAT, [1, 4, 4, 3])
+        cast_node = helper.make_node("Cast", ["image"], ["out"], to=TensorProto.FLOAT)
+        graph = helper.make_graph([cast_node], "uint8_cast", [x], [y])
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=10)
+        model_path = tmp_path / "model.onnx"
+        onnx.save(model, model_path.as_posix())
+        mocker.patch("immich_ml.sessions.ort.prepared", return_value=model_path)
+
+        spec = GraphSpec(
+            model_path=model_path,
+            pins={"batch": 1},
+            overrides=[],
+            providers=["CPUExecutionProvider"],
+            disabled_optimizers=[],
+        )
+        ort_graph = OrtGraph(spec)
+        assert ort_graph._use_iobinding is True
+
+        pixels = np.arange(1 * 4 * 4 * 3, dtype=np.uint8).reshape(1, 4, 4, 3)
+        outputs = ort_graph.run(None, {"image": pixels})
+        assert len(outputs) == 1
+        assert outputs[0].dtype == np.float32
+        assert np.array_equal(outputs[0], pixels.astype(np.float32))

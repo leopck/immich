@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import pickle
 import platform
 import subprocess
@@ -59,6 +60,8 @@ DTYPES = {
 # TODO: Make this more granular
 global_lock = Lock()
 
+_REAL_INFERENCE_SESSION = ort.InferenceSession
+
 
 class OrtGraph:
     def __init__(self, spec: GraphSpec) -> None:
@@ -71,6 +74,8 @@ class OrtGraph:
         self.normalizes_input = image.type == "tensor(uint8)"
         # CoreML's rewrite moves the layout change out of the graph, so whoever applied it performs it
         self.channels_first = self.normalizes_input and len(image.shape) == 4 and image.shape[1] == 3
+        self._use_iobinding = isinstance(self._session, _REAL_INFERENCE_SESSION)
+        self._output_names = [node.name for node in self._session.get_outputs()] if self._use_iobinding else []
 
     def get_inputs(self) -> Sequence[SessionNode]:
         inputs: Sequence[SessionNode] = self._session.get_inputs()
@@ -98,7 +103,23 @@ class OrtGraph:
         self, output_names: list[str] | None, input_feed: ModelInput, run_options: Any = None
     ) -> list[NDArray[Any]]:
         with self.lock:
-            outputs: list[NDArray[Any]] = self._session.run(output_names, input_feed, run_options)
+            if self._use_iobinding:
+                binding = self._session.io_binding()
+                kept: list[NDArray[Any]] = []
+                try:
+                    for name, array in input_feed.items():
+                        contiguous = array if array.flags.c_contiguous else np.ascontiguousarray(array)
+                        kept.append(contiguous)
+                        binding.bind_ortvalue_input(name, ort.OrtValue.ortvalue_from_numpy(contiguous))
+                    for name in output_names or self._output_names:
+                        binding.bind_output(name)
+                    self._session.run_with_iobinding(binding, run_options)
+                    outputs: list[NDArray[Any]] = binding.copy_outputs_to_cpu()
+                finally:
+                    binding.clear_binding_inputs()
+                    binding.clear_binding_outputs()
+                return outputs
+            outputs = self._session.run(output_names, input_feed, run_options)
         return outputs
 
 
@@ -193,6 +214,16 @@ class GraphSpec:
                     options = {"device_id": settings.device_id, "migraphx_model_cache_dir": self.directory.as_posix()}
                 case "OpenVINOExecutionProvider":
                     options = {"device_type": self.openvino_device, "cache_dir": self.directory.as_posix()}
+                    if self.openvino_device.startswith("GPU"):
+                        options["load_config"] = json.dumps(
+                            {
+                                "GPU": {
+                                    "CACHE_MODE": "OPTIMIZE_SPEED",
+                                    "PERFORMANCE_HINT": settings.openvino_performance_hint,
+                                }
+                            },
+                            separators=(",", ":"),
+                        )
                     if not self.half:  # the GPU would otherwise run an fp32 graph at fp16
                         options["precision"] = "FP32"
                 case "CoreMLExecutionProvider":

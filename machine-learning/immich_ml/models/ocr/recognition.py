@@ -9,6 +9,7 @@ from numpy.typing import NDArray
 from PIL import Image
 
 from immich_ml.config import settings
+from immich_ml.models.gpu_preprocess import resize_rgb_into
 from immich_ml.schemas import ModelGraph, ModelSession, ModelTask, ModelType, Shape, TextRecognitionOptions
 from immich_ml.sessions.policy import ShapePolicy, batches, runs
 
@@ -83,7 +84,7 @@ class TextRecognizer(TextModel[TextRecognitionOptions]):
                 crop = self._crop(img, coeffs[index], widths[index], heights[index], upright[index])
                 resized_w = max(1, min(width, math.ceil(REC_HEIGHT * ratios[index])))
                 if raw:
-                    cv2.resize(crop, (resized_w, REC_HEIGHT), dst=images[i, :, :resized_w])
+                    resize_rgb_into(crop, resized_w, REC_HEIGHT, images[i, :, :resized_w])
                     images[i, :, resized_w:] = 127  # the pad the crop is read against, over whatever was there
                     continue
                 resized = cv2.resize(crop, (resized_w, REC_HEIGHT))

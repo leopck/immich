@@ -18,7 +18,7 @@ from immich_ml.schemas import (
 )
 from immich_ml.sessions.policy import ShapePolicy, batches, runs
 
-from ._ops import ALIGNED_SIZE, align_face
+from ._ops import ALIGNED_SIZE, align_faces
 
 
 class FaceRecognizer(InferenceModel[FaceRecognitionOptions]):
@@ -42,13 +42,11 @@ class FaceRecognizer(InferenceModel[FaceRecognitionOptions]):
         image = np.asarray(decode_pil(inputs), dtype=np.uint8)
         landmarks = faces["landmarks"]
         sizes = runs(len(landmarks), self.session.batches)
-        crops: NDArray[np.float32] | NDArray[np.uint8] = np.empty(
-            (len(landmarks), ALIGNED_SIZE, ALIGNED_SIZE, 3), dtype=np.uint8
-        )
-        for crop, kps in zip(crops, landmarks):
-            align_face(image, kps, crop)
+        crops_u8: NDArray[np.uint8] = np.empty((len(landmarks), ALIGNED_SIZE, ALIGNED_SIZE, 3), dtype=np.uint8)
+        align_faces(image, landmarks, crops_u8)
+        crops: NDArray[np.float32] | NDArray[np.uint8] = crops_u8
         if not self.session.for_shape(Shape(sizes[0])).normalizes_input:
-            crops = normalize(crops.transpose(0, 3, 1, 2).astype(np.float32, order="C"), mean=127.5, std=127.5)
+            crops = normalize(crops_u8.transpose(0, 3, 1, 2).astype(np.float32, order="C"), mean=127.5, std=127.5)
         embeddings = self._predict_batch(crops, sizes)
         return self.postprocess(faces, embeddings)
 

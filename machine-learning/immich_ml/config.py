@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 from socket import socket
-from typing import Any
+from typing import Any, Literal
 
 from gunicorn.arbiter import Arbiter
 from pydantic import BaseModel, Field
@@ -78,6 +78,8 @@ class Settings(BaseSettings):
     max_batch_size: MaxBatchSize = MaxBatchSize()
     model_organization: ModelOrganization = ModelOrganization.APP
     model_revision: str = "v2"
+    opencl_preprocess: bool = True
+    openvino_performance_hint: Literal["THROUGHPUT", "LATENCY"] = "THROUGHPUT"
 
     @property
     def legacy_models(self) -> bool:

@@ -10,6 +10,7 @@ from PIL import Image
 
 from immich_ml.config import log
 from immich_ml.models.base import InferenceModel
+from immich_ml.models.gpu_preprocess import opencl_available, resize_crop_rgb
 from immich_ml.models.transforms import (
     crop_pil,
     decode_pil,
@@ -73,9 +74,16 @@ class OpenClipVisualEncoder(BaseCLIPVisualEncoder):
         return super()._load()
 
     def transform(self, session: ModelGraph, image: Image.Image) -> ModelInput:
+        if opencl_available():
+            resize_mode = self.preprocess_cfg.get("resize_mode", "shortest")
+            rgb_src: NDArray[np.uint8] = np.asarray(image if image.mode == "RGB" else image.convert("RGB"))
+            rgb = resize_crop_rgb(rgb_src, self.size, resize_mode, self.resampling)
+            if session.normalizes_input:
+                return {"image": rgb[None]}
+            return {"image": normalize(rgb.astype(np.float32) / 255.0, self.mean, self.std).transpose(2, 0, 1)[None]}
         image = self._resize(image)
         if session.normalizes_input:
-            rgb: NDArray[np.uint8] = np.asarray(image if image.mode == "RGB" else image.convert("RGB"))
+            rgb = np.asarray(image if image.mode == "RGB" else image.convert("RGB"))
             return {"image": rgb[None]}
         return {"image": normalize(to_numpy(image), self.mean, self.std).transpose(2, 0, 1)[None]}
 
