@@ -21,8 +21,11 @@ upstream Immich's `/uploads` endpoints (`AssetUploadController`):
 POST /uploads     -> Location: /api/uploads/<id>, Upload-Limit (0-byte start)
 HEAD /uploads/:id -> authoritative Upload-Offset, Upload-Length, Upload-Complete
 PATCH /uploads/:id -> append chunk (application/partial-upload) with Upload-Offset & Upload-Complete
-DELETE /uploads/:id -> cancel and discard an incomplete upload
+DELETE /uploads/:id -> discard an incomplete upload (server capability)
 ```
+
+Mobile cancellation stops the local transfer. Do not rely on immediate
+server cleanup: incomplete uploads expire under `upload.maxAge`.
 
 Each `POST /uploads` sends `Upload-Draft-Interop-Version: 11`,
 `Upload-Complete: ?0`, `Upload-Length`, RFC 9651 `Repr-Digest: sha=:<base64>:`,
@@ -51,9 +54,9 @@ PATCH /uploads/<id> offset=104857600 body=50 MiB Upload-Complete: ?1 -> 200 { id
 An upload has one authoritative `asset_upload` row in PostgreSQL, serialized by
 upstream's lock repository across API workers.
 
-A wrong offset returns HTTP 409 with the authoritative `Upload-Offset`. Clients
-reconcile via `HEAD /uploads/:id` before retrying and never treat locally
-observed progress as proof that the server committed a chunk.
+A wrong offset returns HTTP 409 with the authoritative `Upload-Offset`. The
+app reconciles using this offset or a fresh `HEAD`, not locally reported
+progress.
 
 A timeout after a successful append is safe: the next attempt runs
 `HEAD /uploads/:id` and resumes from the committed offset (or completes
@@ -63,8 +66,11 @@ removed by upstream's cleanup job after `upload.maxAge` (72 hours by default).
 ## Mobile paths
 
 `ResumableUploadRepository` supplies a common Dart interface and stable task ID.
-It forwards file bounds and metadata to native upload engines through Pigeon.
-It does not read the complete asset into memory.
+It converts the base64 SHA-1 from native sync to lowercase hex, streaming the
+file if no valid digest is available. It passes metadata and file bounds to
+native upload engines through Pigeon. The native path
+extracts `iCloudId` from mobile metadata for the `i-cloud-id` structured
+field. It does not forward the entire multipart metadata JSON.
 
 - Android persists sequential chunk work through WorkManager.
 - iOS persists one background `URLSession` chunk task at a time. Completion
@@ -95,10 +101,10 @@ still apply battery, connectivity, charging, and background-scheduling rules.
 The goal is durable progress across those interruptions, not an unconditional
 background network transfer.
 
-The feature covers the matching Android and iOS apps. Web and CLI keep the
-original endpoint. iOS background backup uses the new engine for an asset or
-Live Photo video larger than 50 MiB. Smaller background files keep the existing
-`background_downloader` queue.
+Foreground and background uploads use this protocol for files over 50 MiB.
+The still and motion parts of a Live Photo are checked separately. The motion
+part must succeed before the still can reference it. Small files still use
+multipart. Web and CLI behavior is unchanged by the fork.
 
 ## Verification
 

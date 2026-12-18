@@ -1,0 +1,29 @@
+x-fork-source: &fork-source
+  IMMICH_REPOSITORY: leopck/immich
+  IMMICH_REPOSITORY_URL: https://github.com/leopck/immich
+  IMMICH_SOURCE_URL: https://github.com/leopck/immich/commit/${IMMICH_FORK_REF:?Set IMMICH_FORK_REF to the checked-out commit}
+
+services:
+  immich-server:
+    image: leopck/immich-server:${IMMICH_FORK_REF}
+    pull_policy: never
+    environment: *fork-source
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+      args:
+        BUILD_IMAGE: leopck/immich-server:${IMMICH_FORK_REF}
+        BUILD_SOURCE_COMMIT: ${IMMICH_FORK_REF}
+        BUILD_SOURCE_REF: ${IMMICH_FORK_REF}
+
+  immich-machine-learning:
+    image: leopck/immich-machine-learning:${IMMICH_FORK_REF}-${IMMICH_ML_DEVICE:-cpu}
+    environment: *fork-source
+    pull_policy: never
+    build:
+      context: ../machine-learning
+      args:
+        BUILD_IMAGE: leopck/immich-machine-learning:${IMMICH_FORK_REF}-${IMMICH_ML_DEVICE:-cpu}
+        BUILD_SOURCE_COMMIT: ${IMMICH_FORK_REF}
+        BUILD_SOURCE_REF: ${IMMICH_FORK_REF}
+        DEVICE: ${IMMICH_ML_DEVICE:-cpu}

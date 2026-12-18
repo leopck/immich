@@ -56,23 +56,19 @@ This is a one-way sync from your device to the server. You can enable this featu
 
 ## Resumable uploads in this fork
 
-Files larger than 50 MiB use resumable uploads when the matching server supports
-them. Each request contains at most 50 MiB of asset data. Large files can
-therefore pass through Cloudflare Free Tunnel without sending one oversized
-request.
+The fork uses resumable uploads for files larger than 50 MiB on Android and
+iPhone. Each request carries at most 50 MiB of file data. This keeps large
+videos under the Cloudflare Free request limit.
 
-The server retains completed chunks. The app retries a failed chunk and asks the
-server for the current offset after a process interruption. It does not restart
-the entire asset from zero.
+Use a server with [#22385](https://github.com/immich-app/immich/pull/22385).
+The `v4.0.0-rc.0` tag predates this API. On an older server, the app can fall
+back to one multipart request. Proxy limits then apply to the whole file.
 
-- Android uses persistent WorkManager jobs for background chunks.
-- iOS uses native background URLSession jobs and restores the chunk queue.
-- Operating-system battery and network rules still affect when jobs run.
-- Smaller files and older servers continue using the original upload endpoint.
+Android uses WorkManager. iOS uses background URLSession tasks. The operating
+system controls when transfers run. On retry, the app asks the server how
+many bytes it kept. An expired upload must start again.
 
-Use matching versions of the fork's server and Android or iOS applications. A
-stock Immich server does not support these sessions. Abandoned sessions expire
-after 72 hours by default. Completed assets are not deleted by session cleanup.
+See [installation and release checks](/install/cloudflare-resumable-uploads).
 
 ## Platform specific features
 

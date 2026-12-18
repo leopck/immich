@@ -4,42 +4,70 @@ sidebar_position: 101
 
 # Cloudflare-safe mobile uploads
 
-This fork adds Android and iOS mobile clients for upstream Immich's `/uploads`
-resumable upload API (merged in PR #22385). It prevents large assets from being
-sent in one HTTP request through Cloudflare Free Tunnel.
-
-The server uses upstream Immich's `/uploads` API with no custom upload-session
-endpoints or extra database migrations.
+These Android and iPhone builds use Immich's `/api/uploads` API for files
+larger than 50 MiB. Smaller files still use multipart uploads. No extra
+server endpoint or migration is needed beyond upstream Immich.
 
 Back up your database and media before upgrading server images. See
 [Backup and Restore](/administration/backup-and-restore).
 
 ## Server
 
-Run an Immich server built from `main` (v4.0.0-rc.0 / PR #22385 or newer) or
-from this branch:
+The `v4.0.0-rc.0` tag **does not** contain the upload API. Build this fork
+or use a compatible server with [#22385](https://github.com/immich-app/immich/pull/22385)
+and the subsequent asset header changes. This build targets upstream
+`531fc4a`. The API is still alpha. Test a pinned build on a separate host
+with a restored copy of your database and library first.
 
 ```bash
 git clone https://github.com/leopck/immich.git
 cd immich
 git switch feat/cloudflare-resumable-uploads
-docker build -f server/Dockerfile -t leopck/immich-server:resumable .
+export IMMICH_FORK_REF=$(git rev-parse HEAD)
 ```
 
-Use this image for `immich-server` in your Compose file if you also want this
-branch's Intel GPU video-thumbnail optimization:
+For a new test installation, copy `docker/example.env` to `docker/.env`.
+Set a random database password and absolute storage paths. The override
+builds and tags the server and machine learning images from the same clean
+checkout. It does not publish database or machine learning ports.
 
-```yaml
-services:
-  immich-server:
-    image: leopck/immich-server:resumable
+```bash
+cd docker
+compose() { docker compose -f docker-compose.yml -f docker-compose.resumable.yml "$@"; }
+compose config --quiet
+compose build immich-server immich-machine-learning
+compose up -d --wait
+compose ps
+cd ..
 ```
 
-Optional upload limits can be configured via upstream's standard `upload`
-settings (for example `IMMICH_CONFIG_UPLOAD_MAX_APPEND_SIZE=52428800` and
-`IMMICH_CONFIG_UPLOAD_MAX_AGE=259200`). Even when unset, the mobile clients cap
-each chunk at 50 MiB to stay safely under Cloudflare Free's 100 MB request
-limit.
+The default machine learning image uses the CPU. For Intel GPU testing, set
+`export IMMICH_ML_DEVICE=openvino` before building. Enable the `openvino`
+extension from `hwaccel.ml.yml` and the `quicksync` or `vaapi` extension
+from `hwaccel.transcoding.yml` in the base Compose file. Check device access
+in both containers. Enable hardware decoding in Immich for video thumbnails.
+The Intel path targets supported 8-bit SDR video. Compare rotated clips and
+colors against software output. HDR and 10-bit sources use software.
+
+OpenCL preprocessing is off by default. Test it separately with
+`MACHINE_LEARNING_OPENCL_PREPROCESS=true`. The OpenVINO GPU performance hint
+defaults to `THROUGHPUT`. To test single-request latency, set
+`MACHINE_LEARNING_OPENVINO_PERFORMANCE_HINT=LATENCY`. Recreate the ML
+container after changes.
+
+Use the final HTTPS server URL, not a redirect. Sign in again and retry
+pending transfers after a login change. The app checks that the saved
+upload belongs to the active session before sending more data.
+
+For an existing installation, keep the production project name, storage
+mounts, database version and secrets. Apply only the two tested image tags
+after checking upstream upgrade instructions. Do not point a new PostgreSQL
+major version at an existing data directory. If the upgrade fails, stop new
+writes and restore the matching database, media, config and previous images.
+
+The clients cap each append at 50 MiB. To lower that limit to 25 MiB, set
+`IMMICH_CONFIG_UPLOAD_MAX_APPEND_SIZE=26214400` on the server and recreate it.
+This does not lower the 50 MiB threshold for choosing multipart uploads.
 
 ## Cloudflare
 
@@ -47,63 +75,69 @@ Use the same Cloudflare Tunnel public hostname. No additional hostname,
 inbound origin port, VPN, or request-buffering exception is required for the
 upload protocol.
 
-Cloudflare must allow `POST`, `HEAD`, `PATCH`, and `DELETE` requests to
-`/api/uploads` to reach the origin. The client sends chunks sequentially, so a
-complete asset no longer has to fit within one 100 MB request.
+Allow `POST /api/uploads` and `HEAD` and `PATCH` on `/api/uploads/<id>`.
+Do not cache status responses or strip `Location` or `Upload-*` headers.
+Check for `Upload-Limit` and `Accept-Patch: application/partial-upload`:
 
-The apps fall back to `/api/assets` when an older server returns 404 for
-`/api/uploads`. Other clients continue using their existing endpoints.
+```bash
+curl -i -X OPTIONS https://photos.example.com/api/uploads
+```
+
+An old server that returns 404 on creation triggers multipart fallback.
+That fallback cannot bypass a proxy body limit.
 
 ## Android
 
-Build the app from the fork:
+Install the Android SDK and configure release signing. The Gradle release
+build can use a debug key if `mobile/android/key.jks` is absent.
+Keep the private keystore and `mobile/android/key.properties` out of Git.
+Set `keyAlias`, `keyPassword` and `storePassword` locally. Use the same
+release key for all updates. A different key cannot update the official app.
 
 ```bash
 cd mobile
 mise //mobile:checkout
 mise //mobile:test
-flutter build apk --debug
+test -s android/key.jks && mise exec -- flutter build apk --release
+apksigner verify --print-certs build/app/outputs/flutter-apk/app-release.apk
+cd ..
 ```
 
-Return to the repository root with `cd ..` before other commands.
-
-The APK is written to `build/app/outputs/flutter-apk/app-debug.apk` when run
-from `mobile`. Install that file with `adb install` or the normal Android
-sideload process. Android builds and emulator tests require an Android SDK.
-
-Use your Cloudflare URL as the server endpoint in the app. Enable the same backup
-settings and operating-system permissions used by the official app.
-WorkManager schedules subsequent chunks with your chosen network constraints.
-
-Foreground and background backups use the resumable engine for every file size.
+Compare the reported SHA-256 certificate fingerprint with your release key
+before installing the APK. Do not distribute a debug-signed build.
 
 ## iOS
 
-Build and sign from a Mac with an active Flutter setup and Xcode 27.1, as
-required by the existing UI APIs:
+On a Mac with Xcode 27.1, set your team, bundle IDs and App Group in
+`mobile/ios/Signing.local.xcconfig`. Use the keys in `Signing.xcconfig`.
+Provision the app and both extensions with the same App Group. Set the same
+version and build number for all three targets. Increment the build number
+before uploading a new archive to TestFlight.
+
 ```bash
 mise //mobile:checkout
 open mobile/ios/Runner.xcworkspace
 ```
 
-Select your developer team and signing profile in Xcode. Then build and install
-to your iPhone. A custom app cannot be installed only by moving an APK-style
-file from another platform; iOS requires a signed app and matching provisioning.
-
-Foreground uploads use the resumable engine for every file size. Background
-backup uses it for an asset or Live Photo video larger than 50 MiB. Smaller
-background files keep the existing `background_downloader` queue.
+In Xcode, select the Runner scheme and a physical iPhone. Test the signed
+app, then use Product → Archive and validate the Release archive. Use your
+provisioned distribution method. Do not ship a simulator build.
 
 You must enable **Background App Refresh**. iOS still controls scheduling and
 network access. Native background URLSession jobs preserve chunk progress when
 the app is suspended or relaunched, but the operating system does not guarantee
 immediate completion.
 
-For simulator testing, boot an iPhone simulator on the Mac, then run:
+Use a clean simulator. The integration test sets and clears login cookies.
+Boot an available iPhone and set `UDID` to its ID from
+`xcrun simctl list devices available`.
 
 ```bash
 cd mobile
-flutter test integration_test/resumable_upload_test.dart -d <simulator-id>
+mise exec -- flutter test integration_test/resumable_upload_test.dart -d "$UDID"
+cd ios
+xcodebuild test -workspace Runner.xcworkspace -scheme Runner \
+  -destination "id=$UDID" CODE_SIGNING_ALLOWED=NO
 ```
 
 Linux can run the Dart checks, but cannot build Xcode or iOS simulator targets.
@@ -117,7 +151,10 @@ Test on a separate account before enabling backup on a production library:
 3. Interrupt the network during the video. Reconnect and wait for completion.
 4. Close the app during another upload. Reopen it and verify continuation.
 5. Repeat the upload while the app is in the background.
-6. Confirm the asset checksum, metadata, and duplicate handling on the server.
+6. Compare the downloaded original byte for byte. Check duplicates, Live
+   Photo playback and a small multipart upload. Test cancellation and logout.
+7. Check thumbnail generation, face detection and smart search on your target
+   hardware. Retain the CPU configuration if acceleration fails these checks.
 
 Run these tests on both platforms and with your real Cloudflare hostname.
 Local unit and emulator tests cannot validate your production tunnel.
