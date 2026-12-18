@@ -42,12 +42,12 @@ class ResumableUploadEngineTest {
     store.beginUpload(nativeUploadRequest(file))
     val transport = RecordingTransport(chunkBytes = 3)
     var conflicted = false
-    transport.appendHandler = { _, _, _ ->
+    transport.appendHandler = { _, offset, length ->
       if (!conflicted) {
         conflicted = true
         AppendResponse.Conflict(3)
       } else {
-        AppendResponse.Accepted(7, "asset")
+        AppendResponse.Accepted(offset + length, if (offset + length == 7L) "asset" else null)
       }
     }
 
@@ -55,9 +55,10 @@ class ResumableUploadEngineTest {
 
     assertEquals(NativeUploadState.COMPLETED, result.state)
     assertTrue(conflicted)
-    assertEquals(listOf(0L, 3L), transport.appends.map { it.offset })
+    assertEquals(listOf(0L, 3L, 6L), transport.appends.map { it.offset })
     assertArrayEquals(byteArrayOf(10, 11, 12), transport.appends[0].bytes)
-    assertArrayEquals(byteArrayOf(13, 14, 15, 16), transport.appends[1].bytes)
+    assertArrayEquals(byteArrayOf(13, 14, 15), transport.appends[1].bytes)
+    assertArrayEquals(byteArrayOf(16), transport.appends[2].bytes)
   }
 
   @Test
@@ -90,8 +91,9 @@ class ResumableUploadEngineTest {
     assertEquals(NativeUploadState.COMPLETED, result.state)
     assertEquals(0, transport.creates)
     assertEquals(1, transport.inspections)
-    assertEquals(listOf(3L), transport.appends.map { it.offset })
-    assertArrayEquals(byteArrayOf(6, 8, 10), transport.appends.single().bytes)
+    assertEquals(listOf(3L, 5L), transport.appends.map { it.offset })
+    assertArrayEquals(byteArrayOf(6, 8), transport.appends[0].bytes)
+    assertArrayEquals(byteArrayOf(10), transport.appends[1].bytes)
   }
 
   @Test
@@ -166,6 +168,31 @@ class ResumableUploadEngineTest {
     assertEquals(NativeUploadState.COMPLETED, result.state)
     assertEquals("recovered-asset", result.assetId)
     assertEquals(2, transport.creates)
+  }
+
+  @Test
+  fun transientServerResponsePausesAndRecoversOnNextAttempt() {
+    val file = temporaryBytes(byteArrayOf(1, 2, 3))
+    val store = newUploadTestStore()
+    store.beginUpload(nativeUploadRequest(file))
+    val transport = RecordingTransport(chunkBytes = 3)
+    transport.appendHandler = { _, _, _ ->
+      throw UploadHttpException(UploadHttpOperation.APPEND, 503)
+    }
+
+    assertThrows(RetryableUploadException::class.java) {
+      ResumableUploadEngine(store, transport).execute("task")
+    }
+    assertEquals(NativeUploadState.PAUSED, store.task("task")?.result?.state)
+
+    transport.appendHandler = { task, offset, length ->
+      AppendResponse.Accepted(offset + length, if (offset + length == task.request.fileSize) "asset" else null)
+    }
+    val result = ResumableUploadEngine(store, transport).execute("task")
+
+    assertEquals(NativeUploadState.COMPLETED, result.state)
+    assertEquals(1, transport.creates)
+    assertEquals(1, transport.inspections)
   }
 
   @Test

@@ -85,6 +85,35 @@ class ResumableUploadCoordinatorTest {
   }
 
   @Test
+  fun terminalResultsStartFreshWorkAndRevalidateWithTheServer() {
+    for (state in listOf(NativeUploadState.COMPLETED, NativeUploadState.UNSUPPORTED)) {
+      val store = newUploadTestStore()
+      val request = nativeUploadRequest(temporaryBytes(byteArrayOf(1, 2, 3)))
+      store.beginUpload(request)
+      if (state == NativeUploadState.COMPLETED) {
+        store.updateSession("task", "deleted-asset", 3, 3)
+      }
+      store.updateResult("task", state, offset = 3, assetId = "stale-asset")
+      val scheduler = RecordingScheduler(scheduled = true).apply { running = true }
+      val transport = RecordingTransport(chunkBytes = 3)
+      transport.inspectHandler = { throw MissingUploadSessionException() }
+      val coordinator = ResumableUploadCoordinator(store, scheduler, transport)
+
+      val restarted = coordinator.startOrJoin(request)
+      assertEquals(NativeUploadState.QUEUED, restarted.state)
+      assertEquals(null, restarted.assetId)
+      assertEquals(1, scheduler.enqueues)
+      assertTrue(scheduler.reconciledWifiRequirements.isEmpty())
+
+      val outcome = runBlocking { coordinator.executeWorker("task", 0) }
+      assertEquals(UploadWorkerOutcome.SUCCESS, outcome)
+      assertEquals(NativeUploadState.COMPLETED, store.task("task")?.result?.state)
+      assertEquals("asset", store.task("task")?.result?.assetId)
+      assertEquals(1, transport.creates)
+    }
+  }
+
+  @Test
   fun refreshedWifiPolicyUpdatesPendingWorkWithoutReplacingRunningWork() {
     val file = temporaryBytes(byteArrayOf(1, 2, 3, 4))
     val request = nativeUploadRequest(file).copy(requiresWifi = true)
@@ -123,10 +152,15 @@ private class RecordingScheduler(
   var enqueues = 0
   var running = false
   val reconciledWifiRequirements = mutableListOf<Boolean>()
+  val cancelledTasks = mutableListOf<String>()
 
   override fun enqueue(clientTaskId: String, requiresWifi: Boolean) {
     enqueues += 1
     scheduled = true
+  }
+
+  override fun cancel(clientTaskId: String) {
+    cancelledTasks.add(clientTaskId)
   }
 
   override fun reconcile(clientTaskId: String, requiresWifi: Boolean): Boolean {

@@ -48,11 +48,11 @@ class OkHttpResumableUploadTransportTest {
       }
       val store = newUploadTestStore()
       val request = nativeUploadRequest(file, endpoint = server.url("/api").toString())
-      store.beginUpload(request)
+      store.beginUpload(request, TEST_UPLOAD_AUTH_BINDING)
 
       val result = ResumableUploadEngine(
         store,
-        OkHttpResumableUploadTransport(OkHttpClient()),
+        newUploadTransport(),
       ).execute("task")
 
       assertEquals(NativeUploadState.COMPLETED, result.state)
@@ -66,6 +66,7 @@ class OkHttpResumableUploadTransportTest {
       assertEquals(sha1HexToReprDigest("a".repeat(40)), create.getHeader("Repr-Digest"))
       assertEquals("test-token", create.getHeader("Authorization"))
       assertEquals("custom-value", create.getHeader("X-Custom"))
+      assertEquals("immich_access_token=test-cookie", create.getHeader("Cookie"))
       val assetData = create.getHeader("X-Immich-Asset-Data")!!
       assertTrue(assetData.contains("original-file-name=\"${file.name}\""))
       assertTrue(assetData.contains("is-favorite=?1"))
@@ -107,10 +108,10 @@ class OkHttpResumableUploadTransportTest {
         deleteOnExit()
       }
       val store = newUploadTestStore()
-      store.beginUpload(nativeUploadRequest(file, endpoint = createServer.url("/api").toString()))
+      store.beginUpload(nativeUploadRequest(file, endpoint = createServer.url("/api").toString()), TEST_UPLOAD_AUTH_BINDING)
       val result = ResumableUploadEngine(
         store,
-        OkHttpResumableUploadTransport(OkHttpClient()),
+        newUploadTransport(),
       ).execute("task")
       assertEquals(NativeUploadState.UNSUPPORTED, result.state)
       assertEquals(1, createServer.requestCount)
@@ -142,12 +143,12 @@ class OkHttpResumableUploadTransportTest {
           deleteOnExit()
         }
         val store = newUploadTestStore()
-        store.beginUpload(nativeUploadRequest(file, endpoint = inspectServer.url("/api").toString()))
+        store.beginUpload(nativeUploadRequest(file, endpoint = inspectServer.url("/api").toString()), TEST_UPLOAD_AUTH_BINDING)
         store.updateSession("task", "expired-session", 2, 2)
 
         val result = ResumableUploadEngine(
           store,
-          OkHttpResumableUploadTransport(OkHttpClient()),
+          newUploadTransport(),
         ).execute("task")
 
         assertEquals(NativeUploadState.COMPLETED, result.state)
@@ -171,6 +172,32 @@ class OkHttpResumableUploadTransportTest {
     }
   }
 
+  @Test
+  fun accountChangeAndLegacyUnboundTasksFailBeforeSending() {
+    for (originalBinding in listOf("original-binding", null)) {
+      val server = MockWebServer()
+      server.start()
+      try {
+        val file = File.createTempFile("account-change", ".jpg", uploadTestContext().cacheDir).apply {
+          writeBytes(byteArrayOf(1))
+          deleteOnExit()
+        }
+        val store = newUploadTestStore()
+        store.beginUpload(nativeUploadRequest(file, endpoint = server.url("/api").toString()), originalBinding)
+        val transport = OkHttpResumableUploadTransport(OkHttpClient()) {
+          UploadAuthentication("replacement-binding", "immich_access_token=replacement-cookie")
+        }
+
+        val result = ResumableUploadEngine(store, transport).execute("task")
+
+        assertEquals(NativeUploadState.FAILED, result.state)
+        assertEquals(0, server.requestCount)
+      } finally {
+        server.shutdown()
+      }
+    }
+  }
+
 
   @Test
   fun cancellingActiveCallPreservesSessionWithoutDeleteRequest() {
@@ -184,10 +211,10 @@ class OkHttpResumableUploadTransportTest {
         deleteOnExit()
       }
       val store = newUploadTestStore()
-      store.beginUpload(nativeUploadRequest(file, endpoint = server.url("/api").toString()))
+      store.beginUpload(nativeUploadRequest(file, endpoint = server.url("/api").toString()), TEST_UPLOAD_AUTH_BINDING)
       store.updateSession("task", "session", 2, 2)
       store.updateResult("task", NativeUploadState.RUNNING)
-      val transport = OkHttpResumableUploadTransport(OkHttpClient())
+      val transport = newUploadTransport()
       val task = store.task("task")!!
       val call = executor.submit<UploadInspection> { transport.inspect(task) }
       val request = server.takeRequest(5, TimeUnit.SECONDS)!!
@@ -206,4 +233,10 @@ class OkHttpResumableUploadTransportTest {
       server.shutdown()
     }
   }
+}
+
+private const val TEST_UPLOAD_AUTH_BINDING = "test-auth-binding"
+
+private fun newUploadTransport() = OkHttpResumableUploadTransport(OkHttpClient()) {
+  UploadAuthentication(TEST_UPLOAD_AUTH_BINDING, "immich_access_token=test-cookie")
 }

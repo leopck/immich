@@ -12,7 +12,7 @@ internal class ResumableUploadStore(
     context.applicationContext.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
   private val json = Json { ignoreUnknownKeys = true }
 
-  fun beginUpload(request: NativeUploadRequest): UploadStart = synchronized(storeLock) {
+  fun beginUpload(request: NativeUploadRequest, authBinding: String? = null): UploadStart = synchronized(storeLock) {
     val existing = read(request.clientTaskId)
     if (existing == null) {
       val task = PersistedUploadTask(
@@ -23,6 +23,7 @@ internal class ResumableUploadStore(
           offset = 0,
           totalBytes = request.fileSize,
         ),
+        authBinding = authBinding,
         scheduled = true,
       )
       write(task)
@@ -32,30 +33,22 @@ internal class ResumableUploadStore(
       "The upload task identity does not match its persisted file"
     }
 
-    if (!existing.result.state.isTerminal || existing.result.state == NativeUploadState.FAILED ||
-      existing.result.state == NativeUploadState.CANCELLED
-    ) {
-      val schedule = !existing.scheduled || existing.result.state == NativeUploadState.FAILED ||
-        existing.result.state == NativeUploadState.CANCELLED
-      val task = existing.copy(
-        request = request,
-        result = existing.result.copy(
-          state = if (schedule && existing.result.state.isTerminal) {
-            NativeUploadState.QUEUED
-          } else {
-            existing.result.state
-          },
-          totalBytes = request.fileSize,
-          assetId = if (schedule && existing.result.state.isTerminal) null else existing.result.assetId,
-          errorMessage = if (schedule && existing.result.state.isTerminal) null else existing.result.errorMessage,
-        ),
-        scheduled = if (existing.result.state.isTerminal) schedule else true,
-      )
-      write(task)
-      return@synchronized UploadStart(task, schedule)
-    }
-
-    UploadStart(existing, false)
+    val restart = existing.result.state.isTerminal
+    val schedule = restart || !existing.scheduled
+    val task = existing.copy(
+      request = request,
+      authBinding = authBinding,
+      result = existing.result.copy(
+        state = if (restart) NativeUploadState.QUEUED else existing.result.state,
+        offset = if (existing.sessionId == null) 0 else existing.result.offset,
+        totalBytes = request.fileSize,
+        assetId = if (restart) null else existing.result.assetId,
+        errorMessage = if (restart) null else existing.result.errorMessage,
+      ),
+      scheduled = true,
+    )
+    write(task)
+    UploadStart(task, schedule)
   }
 
   fun task(clientTaskId: String): PersistedUploadTask? = synchronized(storeLock) {

@@ -4,8 +4,8 @@ import java.io.File
 import java.io.IOException
 internal const val MAX_UPLOAD_CONFLICTS_WITHOUT_PROGRESS = 3
 
-internal class RetryableUploadException(cause: IOException) :
-  UploadFailure("The upload was interrupted by a network error", cause)
+internal class RetryableUploadException(cause: Exception) :
+  UploadFailure("The upload needs another network attempt", cause)
 
 internal class ResumableUploadEngine(
   private val store: ResumableUploadStore,
@@ -22,6 +22,17 @@ internal class ResumableUploadEngine(
       }
       val result = when (error) {
         is RetryableUploadException -> throw error
+        is UploadHttpException -> if (error.isRetryable) {
+          val paused = store.updateResult(clientTaskId, NativeUploadState.PAUSED).result
+          onUpdate(paused)
+          throw RetryableUploadException(error)
+        } else {
+          store.updateResult(
+            clientTaskId,
+            NativeUploadState.FAILED,
+            errorMessage = error.message,
+          ).result
+        }
         is UnsupportedUploadException -> store.updateResult(
           clientTaskId,
           NativeUploadState.UNSUPPORTED,

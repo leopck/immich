@@ -1,6 +1,8 @@
 package app.alextran.immich.upload
 
+import app.alextran.immich.core.HttpClientManager
 import java.io.File
+import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -32,7 +34,10 @@ internal open class UploadFailure(message: String, cause: Throwable? = null) : E
 internal class UploadHttpException(
   val operation: UploadHttpOperation,
   val statusCode: Int,
-) : UploadFailure("${operation.name.lowercase()} upload request failed with HTTP $statusCode")
+) : UploadFailure("${operation.name.lowercase()} upload request failed with HTTP $statusCode") {
+  val isRetryable: Boolean
+    get() = statusCode == 408 || statusCode == 425 || statusCode == 429 || statusCode in 500..599
+}
 
 internal class UnsupportedUploadException :
   UploadFailure("The server does not support resumable uploads")
@@ -65,9 +70,15 @@ internal interface ResumableUploadTransport {
   fun append(task: PersistedUploadTask, offset: Long, length: Long): AppendResponse
   fun cancel(clientTaskId: String)
 }
+internal data class UploadAuthentication(
+  val binding: String,
+  val cookieHeader: String,
+)
+
 
 internal class OkHttpResumableUploadTransport(
   private val client: OkHttpClient,
+  private val authentication: (String) -> UploadAuthentication?,
 ) : ResumableUploadTransport {
   private val json = Json { ignoreUnknownKeys = true }
   private val activeCalls = ConcurrentHashMap<String, MutableSet<Call>>()
@@ -99,7 +110,7 @@ internal class OkHttpResumableUploadTransport(
           )
         }
         response.isSuccessful -> {
-          val payload = json.parseToJsonElement(response.body.string()).jsonObject
+          val payload = json.parseToJsonElement(requireNotNull(response.body).string()).jsonObject
           val id = payload["id"]?.jsonPrimitive?.contentOrNull
             ?: throw UploadFailure("The upload response did not include an asset identifier")
           val status = payload["status"]?.jsonPrimitive?.contentOrNull ?: "created"
@@ -152,7 +163,7 @@ internal class OkHttpResumableUploadTransport(
         response.code == 409 -> AppendResponse.Conflict(response.uploadOffset())
         response.code == 204 -> AppendResponse.Accepted(response.uploadOffset())
         response.isSuccessful -> {
-          val asset = response.body.string().takeIf { it.isNotBlank() }
+          val asset = requireNotNull(response.body).string().takeIf { it.isNotBlank() }
             ?.let { json.parseToJsonElement(it).jsonObject }
           val assetId = asset?.get("id")?.jsonPrimitive?.contentOrNull
           val nextOffset = if (assetId != null && response.header("Upload-Offset") == null) {
@@ -172,8 +183,18 @@ internal class OkHttpResumableUploadTransport(
   }
 
   private fun requestBuilder(task: PersistedUploadTask, url: okhttp3.HttpUrl): Request.Builder {
+    val expectedBinding = task.authBinding
+      ?: throw UploadFailure("The upload must be retried by the signed-in user")
+    val currentAuthentication = authentication(task.request.serverEndpoint)
+      ?: throw UploadFailure("The upload requires the original signed-in user")
+    if (currentAuthentication.binding != expectedBinding) {
+      throw UploadFailure("The signed-in account changed before the upload")
+    }
     val builder = Request.Builder().url(url).header("Cache-Control", "no-store")
     task.request.headers.forEach { (name, value) -> builder.header(name, value) }
+    if (currentAuthentication.cookieHeader.isNotEmpty()) {
+      builder.header("Cookie", currentAuthentication.cookieHeader)
+    }
     return builder
   }
 
@@ -269,4 +290,18 @@ internal fun extractUploadId(location: String): String? {
   if (trimmed.isEmpty()) return null
   val segment = trimmed.substringAfterLast('/')
   return segment.takeIf { it.isNotBlank() && it != "uploads" }
+}
+
+internal fun currentUploadAuthentication(serverEndpoint: String): UploadAuthentication? {
+  val cookieHeader = HttpClientManager.loadCookieHeader(serverEndpoint) ?: return null
+  val accessToken = cookieHeader.split(';')
+    .map { it.trim() }
+    .firstOrNull { it.startsWith("immich_access_token=") }
+    ?.substringAfter('=')
+    ?.takeIf { it.isNotEmpty() }
+    ?: return null
+  val binding = MessageDigest.getInstance("SHA-256")
+    .digest(accessToken.toByteArray(Charsets.UTF_8))
+    .joinToString("") { byte -> "%02x".format(Locale.US, byte.toInt() and 0xff) }
+  return UploadAuthentication(binding, cookieHeader)
 }

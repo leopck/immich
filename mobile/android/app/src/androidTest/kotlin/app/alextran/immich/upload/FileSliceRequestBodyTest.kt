@@ -6,6 +6,7 @@ import okio.Buffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -43,7 +44,7 @@ class FileSliceRequestBodyTest {
       deleteOnExit()
     }
 
-    org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+    assertThrows(IllegalArgumentException::class.java) {
       FileSliceRequestBody(file, 15, 2)
     }
   }

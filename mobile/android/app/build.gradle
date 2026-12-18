@@ -96,6 +96,7 @@ dependencies {
   implementation libs.guava
   implementation libs.glide
   implementation libs.kotlinx.serialization.json
+  debugImplementation libs.junit4
   androidTestImplementation libs.androidx.test.ext.junit
   androidTestImplementation libs.androidx.test.runner
   androidTestImplementation libs.junit4

@@ -46,6 +46,7 @@ internal data class PersistedUploadTask(
   val sessionId: String? = null,
   val chunkSize: Long = 0,
   val scheduled: Boolean = false,
+  val authBinding: String? = null,
   val createdAt: Long = System.currentTimeMillis(),
 )
 
