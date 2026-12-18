@@ -37,7 +37,7 @@ const driInterfaces = { dri: ['card0', 'renderD128'], mali: false };
 describe('ThumbnailConfig Intel GPU post-processing', () => {
   it('uses QSV hardware decode and VPP scaling/colorspace conversion for 4K SDR video', () => {
     const config = { ...defaults.ffmpeg, accel: TranscodeHardwareAcceleration.Qsv, accelDecode: true };
-    const thumbnailConfig = ThumbnailConfig.create(config, {
+    const thumbnailConfig = ThumbnailConfig.forVideo(config, {
       interfaces: driInterfaces,
       previewSize: 1440,
       videoStream: baseVideoStream,
@@ -76,7 +76,7 @@ describe('ThumbnailConfig Intel GPU post-processing', () => {
 
   it('uses VAAPI hardware decode and scale_vaapi for 4K SDR video', () => {
     const config = { ...defaults.ffmpeg, accel: TranscodeHardwareAcceleration.Vaapi, accelDecode: true };
-    const thumbnailConfig = ThumbnailConfig.create(config, {
+    const thumbnailConfig = ThumbnailConfig.forVideo(config, {
       interfaces: driInterfaces,
       previewSize: 1440,
       videoStream: baseVideoStream,
@@ -108,13 +108,15 @@ describe('ThumbnailConfig Intel GPU post-processing', () => {
   it.each([
     { rotation: -90, dir: 'clock', expectedW: 1440, expectedH: 2560 },
     { rotation: 90, dir: 'cclock', expectedW: 1440, expectedH: 2560 },
+    { rotation: -270, dir: 'cclock', expectedW: 1440, expectedH: 2560 },
+    { rotation: 270, dir: 'clock', expectedW: 1440, expectedH: 2560 },
     { rotation: 180, dir: 'reversal', expectedW: 2560, expectedH: 1440 },
   ])(
     'rotates on GPU surfaces before scaling for rotation $rotation on QSV and VAAPI',
     ({ rotation, dir, expectedW, expectedH }) => {
       const rotatedStream = { ...baseVideoStream, rotation };
 
-      const qsvCommand = ThumbnailConfig.create(
+      const qsvCommand = ThumbnailConfig.forVideo(
         { ...defaults.ffmpeg, accel: TranscodeHardwareAcceleration.Qsv, accelDecode: true },
         { interfaces: driInterfaces, previewSize: 1440, videoStream: rotatedStream },
       ).getCommand(TranscodeTarget.Video, rotatedStream);
@@ -125,7 +127,7 @@ describe('ThumbnailConfig Intel GPU post-processing', () => {
         ]),
       );
 
-      const vaapiCommand = ThumbnailConfig.create(
+      const vaapiCommand = ThumbnailConfig.forVideo(
         { ...defaults.ffmpeg, accel: TranscodeHardwareAcceleration.Vaapi, accelDecode: true },
         { interfaces: driInterfaces, previewSize: 1440, videoStream: rotatedStream },
       ).getCommand(TranscodeTarget.Video, rotatedStream);
@@ -140,7 +142,7 @@ describe('ThumbnailConfig Intel GPU post-processing', () => {
 
   it('skips GPU upscaling when video is already smaller than previewSize', () => {
     const smallStream = { ...baseVideoStream, width: 1280, height: 720 };
-    const vaapiCommand = ThumbnailConfig.create(
+    const vaapiCommand = ThumbnailConfig.forVideo(
       { ...defaults.ffmpeg, accel: TranscodeHardwareAcceleration.Vaapi, accelDecode: true },
       { interfaces: driInterfaces, previewSize: 1440, videoStream: smallStream },
     ).getCommand(TranscodeTarget.Video, smallStream);
@@ -158,13 +160,14 @@ describe('ThumbnailConfig Intel GPU post-processing', () => {
       colorMatrix: ColorMatrix.Reserved,
       colorTransfer: ColorTransfer.Reserved,
     };
-    const command = ThumbnailConfig.create(
+    const command = ThumbnailConfig.forVideo(
       { ...defaults.ffmpeg, accel: TranscodeHardwareAcceleration.Vaapi, accelDecode: true },
       { interfaces: driInterfaces, previewSize: 1440, videoStream: reservedStream },
     ).getCommand(TranscodeTarget.Video, reservedStream, undefined, {
       formatName: 'mpegts',
       formatLongName: 'MPEG-TS',
       duration: 10,
+      bitrate: 2_000_000,
       isFragmented: false,
     });
 
@@ -184,10 +187,16 @@ describe('ThumbnailConfig Intel GPU post-processing', () => {
       label: 'Dolby Vision without base layer',
       stream: { ...baseVideoStream, dvBlSignalCompatibilityId: DvSignalCompatibility.None },
     },
+    { label: '10-bit SDR', stream: { ...baseVideoStream, pixelFormat: 'yuv420p10le' } },
+    { label: 'unknown color matrix', stream: { ...baseVideoStream, colorMatrix: ColorMatrix.Unknown } },
+    {
+      label: 'constant-luminance BT.2020',
+      stream: { ...baseVideoStream, colorMatrix: ColorMatrix.Bt2020C },
+    },
     { label: 'GIF', stream: { ...baseVideoStream, codecName: 'gif' } },
   ])('keeps $label thumbnails on the 16-bit software path', ({ stream }) => {
     const config = { ...defaults.ffmpeg, accel: TranscodeHardwareAcceleration.Qsv, accelDecode: true };
-    const thumbnailConfig = ThumbnailConfig.create(config, {
+    const thumbnailConfig = ThumbnailConfig.forVideo(config, {
       interfaces: driInterfaces,
       previewSize: 1440,
       videoStream: stream,
@@ -197,13 +206,13 @@ describe('ThumbnailConfig Intel GPU post-processing', () => {
   });
 
   it('falls back to software ThumbnailConfig when accelDecode is disabled or no DRI device exists', () => {
-    const noDecode = ThumbnailConfig.create(
+    const noDecode = ThumbnailConfig.forVideo(
       { ...defaults.ffmpeg, accel: TranscodeHardwareAcceleration.Qsv, accelDecode: false },
       { interfaces: driInterfaces, previewSize: 1440, videoStream: baseVideoStream },
     );
     expect(noDecode.constructor).toBe(ThumbnailConfig);
 
-    const noDri = ThumbnailConfig.create(
+    const noDri = ThumbnailConfig.forVideo(
       { ...defaults.ffmpeg, accel: TranscodeHardwareAcceleration.Vaapi, accelDecode: true },
       { interfaces: { dri: [], mali: false }, previewSize: 1440, videoStream: baseVideoStream },
     );

@@ -835,6 +835,39 @@ describe(MediaService.name, () => {
       );
     });
 
+    it('should retry on software when a GPU frame cannot be decoded', async () => {
+      sut.videoInterfaces = { dri: ['renderD128'], mali: false };
+      const asset = AssetFactory.from({ type: AssetType.Video, originalPath: '/original/path.ext' }).exif().build();
+      mocks.systemMetadata.get.mockResolvedValue({
+        ffmpeg: { accel: TranscodeHardwareAcceleration.Qsv, accelDecode: true },
+      });
+      mocks.assetJob.getForGenerateThumbnailJob.mockResolvedValue({
+        ...getForGenerateThumbnail(asset),
+        ...probeStub.videoStream2160p,
+      });
+      mocks.media.getVideoFrame
+        .mockResolvedValueOnce(Buffer.from('broken-png'))
+        .mockResolvedValueOnce(Buffer.from('fallback-png'));
+      mocks.media.decodeImage.mockRejectedValueOnce(new Error('invalid PNG'));
+
+      await sut.handleGenerateThumbnails({ id: asset.id });
+
+      expect(mocks.media.getVideoFrame).toHaveBeenCalledTimes(2);
+      expect(mocks.media.getVideoFrame).toHaveBeenNthCalledWith(
+        2,
+        '/original/path.ext',
+        expect.objectContaining({
+          inputOptions: ['-skip_frame', 'nointra', '-sws_flags', 'accurate_rnd+full_chroma_int'],
+        }),
+      );
+      expect(mocks.media.decodeImage).toHaveBeenNthCalledWith(2, Buffer.from('fallback-png'), {
+        profile: Colorspace.P3,
+        strict: true,
+        size: 1440,
+      });
+      expect(mocks.media.generateThumbhash).toHaveBeenCalledOnce();
+    });
+
     it.each(Object.values(ImageFormat))('should generate an image preview in %s format', async (format) => {
       const asset = AssetFactory.from().exif().build();
       mocks.systemMetadata.get.mockResolvedValue({ image: { preview: { format } } });

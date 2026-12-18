@@ -31,7 +31,7 @@ import type {
   VideoTuning,
 } from 'src/types.js';
 
-export const isVideoRotated = (videoStream: VideoStreamInfo): boolean => Math.abs(videoStream.rotation) === 90;
+export const isVideoRotated = (videoStream: VideoStreamInfo): boolean => Math.abs(videoStream.rotation) % 180 === 90;
 
 // whether the video is portrait once its rotation is applied
 export const isVideoVertical = (videoStream: VideoStreamInfo): boolean =>
@@ -488,6 +488,24 @@ export class BaseHWConfig extends BaseConfig {
   }
 }
 
+const SUPPORTED_INTEL_HW_THUMBNAIL_PIXEL_FORMATS: Record<string, true> = {
+  yuv420p: true,
+  yuvj420p: true,
+  nv12: true,
+  yuv422p: true,
+  yuvj422p: true,
+  yuyv422: true,
+  uyvy422: true,
+};
+
+const SUPPORTED_INTEL_HW_THUMBNAIL_COLOR_MATRICES: ReadonlySet<ColorMatrix> = new Set([
+  ColorMatrix.Bt709,
+  ColorMatrix.Reserved,
+  ColorMatrix.Bt470Bg,
+  ColorMatrix.Smpte170M,
+  ColorMatrix.Bt2020Nc,
+]);
+
 const SUPPORTED_INTEL_HW_THUMBNAIL_CODECS: Record<string, true> = {
   h264: true,
   hevc: true,
@@ -545,7 +563,7 @@ export interface ThumbnailConfigOptions {
 }
 
 export class ThumbnailConfig extends BaseConfig {
-  static create(config: ConfigFFmpegDto, options?: ThumbnailConfigOptions): VideoCodecSWConfig {
+  static forVideo(config: ConfigFFmpegDto, options?: ThumbnailConfigOptions): ThumbnailConfig {
     const videoStream = options?.videoStream;
     const isHdrOrDolbyVision =
       videoStream !== undefined &&
@@ -558,6 +576,8 @@ export class ThumbnailConfig extends BaseConfig {
       (config.accel === TranscodeHardwareAcceleration.Qsv || config.accel === TranscodeHardwareAcceleration.Vaapi) &&
       videoStream.codecName !== null &&
       SUPPORTED_INTEL_HW_THUMBNAIL_CODECS[videoStream.codecName] &&
+      SUPPORTED_INTEL_HW_THUMBNAIL_PIXEL_FORMATS[videoStream.pixelFormat] &&
+      SUPPORTED_INTEL_HW_THUMBNAIL_COLOR_MATRICES.has(videoStream.colorMatrix) &&
       !isHdrOrDolbyVision
     ) {
       const device = resolveDriDevice(config, options.interfaces);
