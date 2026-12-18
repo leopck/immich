@@ -1,7 +1,10 @@
+import CryptoKit
 import Foundation
 
 final class ResumableUploadEngine: NSObject {
   static let backgroundSessionIdentifier = "app.alextran.immich.resumable-upload"
+  private static let maximumConflictsWithoutProgress = 3
+  private static let maximumMissingSessionRecoveries = 3
 
   static let shared: ResumableUploadEngine = {
     let store: ResumableUploadTaskStoring
@@ -11,16 +14,16 @@ final class ResumableUploadEngine: NSObject {
       store = ResumableUploadUnavailableTaskStore(error: error)
     }
     let configuration = URLSessionConfiguration.background(withIdentifier: backgroundSessionIdentifier)
-    configuration.httpCookieStorage = URLSessionManager.cookieStorage
-    configuration.httpShouldSetCookies = true
+    configuration.httpCookieStorage = nil
+    configuration.httpShouldSetCookies = false
     configAdditionalHeaders(on: configuration)
     configuration.sessionSendsLaunchEvents = true
     configuration.isDiscretionary = false
     configuration.shouldUseExtendedBackgroundIdleMode = true
 
     let controlConfiguration = URLSessionConfiguration.ephemeral
-    controlConfiguration.httpCookieStorage = URLSessionManager.cookieStorage
-    controlConfiguration.httpShouldSetCookies = true
+    controlConfiguration.httpCookieStorage = nil
+    controlConfiguration.httpShouldSetCookies = false
     controlConfiguration.timeoutIntervalForRequest = 60
     configAdditionalHeaders(on: controlConfiguration)
     let controlSession = URLSession(
@@ -37,6 +40,7 @@ final class ResumableUploadEngine: NSObject {
 
   private let store: ResumableUploadTaskStoring
   private let slicer: ResumableUploadFileSlicer
+  private let accessTokenProvider: (String) -> String?
   private let control: ResumableUploadControlTransport
   private let nativeTaskProvider: (
     URLSession,
@@ -53,8 +57,12 @@ final class ResumableUploadEngine: NSObject {
   private var backgroundCompletionHandler: (() -> Void)?
   private var backgroundEventsFinished = false
   private var controlRequestsInFlight = 0
+  private var controlOperationID: UUID?
+  private var controlCancellation: (() -> Void)?
   private var reconciliationInFlight = false
   private var reconciled = false
+  private var conflictsWithoutProgress = 0
+  private var missingSessionRecoveries = 0
   private var deferredSessionEvents: [() -> Void] = []
 
   init(
@@ -62,6 +70,11 @@ final class ResumableUploadEngine: NSObject {
     chunkConfiguration: URLSessionConfiguration,
     control: ResumableUploadControlTransport,
     slicer: ResumableUploadFileSlicer = ResumableUploadFileSlicer(),
+    accessTokenProvider: @escaping (String) -> String? = { endpoint in
+      guard let url = URL(string: endpoint) else { return nil }
+      return URLSessionManager.cookieStorage.cookies(for: url)?
+        .first(where: { $0.name == AuthCookie.accessToken.name })?.value
+    },
     nativeTaskProvider: @escaping (
       URLSession,
       @escaping ([URLSessionTask]) -> Void
@@ -70,10 +83,17 @@ final class ResumableUploadEngine: NSObject {
     self.store = store
     self.control = control
     self.slicer = slicer
+    self.accessTokenProvider = accessTokenProvider
     self.nativeTaskProvider = nativeTaskProvider
     let restored = (try? store.loadAll()) ?? []
     records = Dictionary(uniqueKeysWithValues: restored.map { ($0.request.clientTaskId, $0) })
     super.init()
+    for record in records.values where record.state == .completed || record.state == .failed
+      || record.state == .cancelled || record.state == .unsupported
+    {
+      store.removeChunk(clientTaskId: record.request.clientTaskId)
+      store.removeSource(clientTaskId: record.request.clientTaskId)
+    }
     chunkSession = URLSession(configuration: chunkConfiguration, delegate: self, delegateQueue: nil)
     reconciliationInFlight = true
     nativeTaskProvider(chunkSession) { [weak self] tasks in
@@ -90,47 +110,59 @@ final class ResumableUploadEngine: NSObject {
   ) {
     queue.async {
       let id = request.clientTaskId
-      if var record = self.records[id] {
-        guard record.request.hasSameContent(as: request) else {
-          let result = ResumableUploadTaskResult(
-            clientTaskId: id,
-            state: .failed,
-            offset: record.offset,
-            totalBytes: request.fileSize,
-            assetId: nil,
-            errorMessage: "The client task ID is already associated with different upload content"
-          )
-          completion(result)
-          self.onComplete?(result)
-          return
-        }
-
-        record.request.filePath = request.filePath
-        record.request.headers = request.headers
-        record.request.requiresWifi = request.requiresWifi
-        self.waiters[id, default: []].append(completion)
-        if record.state == .completed || record.state == .unsupported {
-          guard self.save(record) else { return }
-          self.completeWaitersOnce(for: record)
-          self.onComplete?(record.result)
-          return
-        }
-
-        if record.state == .queued || record.state == .running {
-          self.pump()
-          return
+      var record = self.records[id] ?? ResumableUploadTaskRecord(request: request)
+      let active = self.records[id] != nil && (record.state == .queued || record.state == .running)
+      func reject(_ message: String) {
+        completion(ResumableUploadTaskResult(
+          clientTaskId: id,
+          state: .failed,
+          offset: record.offset,
+          totalBytes: request.fileSize,
+          assetId: nil,
+          errorMessage: message
+        ))
+      }
+      let changed = !record.request.hasSameContent(as: request)
+      if active && changed {
+        reject("The client task ID is already associated with different upload content")
+        return
+      }
+      guard let token = self.accessTokenProvider(request.serverEndpoint), !token.isEmpty else {
+        if active { self.failAccountMismatch(id) }
+        reject("The upload account is not authenticated")
+        return
+      }
+      let hash = Self.tokenHash(token)
+      let switched = record.accessTokenHash.map { $0 != hash } ?? false
+      if switched && active {
+        self.failAccountMismatch(id)
+        reject("The upload account no longer matches the signed-in account")
+        return
+      }
+      if changed || switched {
+        self.store.removeChunk(clientTaskId: id)
+        self.store.removeSource(clientTaskId: id)
+        record = ResumableUploadTaskRecord(request: request)
+      }
+      do {
+        record.request = try self.durableRequest(request)
+      } catch {
+        reject(error.localizedDescription)
+        return
+      }
+      record.accessTokenHash = hash
+      if !active {
+        if record.state == .completed && record.sessionId == nil {
+          record.sessionId = record.assetId
         }
         record.state = .queued
         record.errorMessage = nil
         record.taskIdentifier = nil
         record.needsReconciliation = true
-        guard self.save(record) else { return }
-      } else {
-        let record = ResumableUploadTaskRecord(request: request)
-        self.waiters[id, default: []].append(completion)
-        guard self.save(record) else { return }
       }
-      self.emitProgress(self.records[id]?.result)
+      self.waiters[id, default: []].append(completion)
+      guard self.save(record) else { return }
+      self.emitProgress(record.result)
       self.pump()
     }
   }
@@ -173,6 +205,7 @@ final class ResumableUploadEngine: NSObject {
       }
 
       self.waiters[clientTaskId, default: []].append(completion)
+      let hadNativeTask = record.taskIdentifier != nil
       record.state = .cancelled
       record.errorMessage = nil
       record.needsReconciliation = true
@@ -182,11 +215,42 @@ final class ResumableUploadEngine: NSObject {
       record.taskIdentifier = nil
       guard self.save(record) else { return }
       self.store.removeChunk(clientTaskId: clientTaskId)
+      self.store.removeSource(clientTaskId: clientTaskId)
       self.completeWaitersOnce(for: record)
       self.onComplete?(record.result)
-      if self.activeTaskId != clientTaskId {
+      if self.activeTaskId == clientTaskId, !hadNativeTask {
+        self.cancelControlRequest()
+        self.clearActive(clientTaskId)
+      } else if self.activeTaskId != clientTaskId {
         self.pump()
       }
+    }
+  }
+
+  private func durableRequest(_ request: ResumableUploadTaskRequest) throws -> ResumableUploadTaskRequest {
+    var prepared = request
+    let destination = store.sourceURL(clientTaskId: request.clientTaskId)
+    prepared.filePath = destination.path
+    if FileManager.default.fileExists(atPath: destination.path) {
+      try slicer.validate(prepared)
+      return prepared
+    }
+
+    try slicer.validate(request)
+    do {
+      do {
+        try FileManager.default.linkItem(atPath: request.filePath, toPath: destination.path)
+      } catch {
+        try FileManager.default.copyItem(atPath: request.filePath, toPath: destination.path)
+      }
+      try FileManager.default.setAttributes(
+        [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+        ofItemAtPath: destination.path
+      )
+      return prepared
+    } catch {
+      try? FileManager.default.removeItem(at: destination)
+      throw error
     }
   }
 
@@ -289,6 +353,8 @@ final class ResumableUploadEngine: NSObject {
       return
     }
     activeTaskId = record.request.clientTaskId
+    conflictsWithoutProgress = 0
+    missingSessionRecoveries = 0
     record.state = .running
     record.errorMessage = nil
     guard save(record) else { return }
@@ -297,16 +363,20 @@ final class ResumableUploadEngine: NSObject {
 
   private func advance(_ id: String) {
     guard activeTaskId == id, let record = records[id], record.state == .running else { return }
+    guard matchingToken(record) != nil else {
+      failAccountMismatch(id)
+      return
+    }
     if record.offset < 0 || record.offset > record.request.fileSize {
       finish(id, state: .failed, errorMessage: "The persisted upload offset is invalid")
-    } else if record.offset == record.request.fileSize, let assetId = record.assetId {
-      finish(id, state: .completed, assetId: assetId)
     } else if record.needsReconciliation {
       if record.sessionId != nil {
         inspect(id)
       } else {
         createOrRecover(id)
       }
+    } else if record.offset == record.request.fileSize, let assetId = record.assetId {
+      finish(id, state: .completed, assetId: assetId)
     } else if record.offset == record.request.fileSize {
       createOrRecover(id)
     } else {
@@ -315,9 +385,11 @@ final class ResumableUploadEngine: NSObject {
   }
 
   private func createOrRecover(_ id: String) {
-    guard let record = records[id] else { return }
+    guard let record = currentRunningRecord(id) else { return }
     do {
-      let (request, body) = try ResumableUploadRequestFactory(taskRequest: record.request).creation()
+      let (creation, body) = try ResumableUploadRequestFactory(taskRequest: record.request).creation()
+      var request = creation
+      guard authenticate(&request, for: record) else { return }
       perform(request, body: body) { [weak self] result in
         self?.handleCreation(id, result: result)
       }
@@ -326,12 +398,13 @@ final class ResumableUploadEngine: NSObject {
     }
   }
   private func inspect(_ id: String) {
-    guard let record = records[id], let sessionId = record.sessionId else {
+    guard let record = currentRunningRecord(id), let sessionId = record.sessionId else {
       createOrRecover(id)
       return
     }
     do {
-      let request = try ResumableUploadRequestFactory(taskRequest: record.request).inspect(sessionId: sessionId)
+      var request = try ResumableUploadRequestFactory(taskRequest: record.request).inspect(sessionId: sessionId)
+      guard authenticate(&request, for: record) else { return }
       perform(request) { [weak self] result in
         self?.handleInspection(id, result: result)
       }
@@ -347,15 +420,29 @@ final class ResumableUploadEngine: NSObject {
   ) {
     var request = request
     request.httpBody = body
+    let operationID = UUID()
+    controlOperationID = operationID
     controlRequestsInFlight += 1
-    control.perform(request) { [weak self] result in
+    controlCancellation = control.perform(request) { [weak self] result in
       guard let self else { return }
       self.queue.async {
         self.controlRequestsInFlight -= 1
+        guard self.controlOperationID == operationID else {
+          self.finishBackgroundEventsIfPossible()
+          return
+        }
+        self.controlOperationID = nil
+        self.controlCancellation = nil
         completion(result)
         self.finishBackgroundEventsIfPossible()
       }
     }
+  }
+
+  private func cancelControlRequest() {
+    controlCancellation?()
+    controlCancellation = nil
+    controlOperationID = nil
   }
 
   private func handleCreation(
@@ -439,10 +526,11 @@ final class ResumableUploadEngine: NSObject {
     record.offset = offset
     record.needsReconciliation = false
     record.taskIdentifier = nil
+    missingSessionRecoveries = 0
     guard save(record) else { return }
     emitProgress(record.result)
     if response.isUploadComplete, let sessionId = record.sessionId {
-      finish(id, state: .completed, assetId: sessionId)
+      finish(id, state: .completed, assetId: record.assetId ?? sessionId)
     } else if offset == record.request.fileSize {
       createOrRecover(id)
     } else {
@@ -452,8 +540,14 @@ final class ResumableUploadEngine: NSObject {
 
   private func recoverMissingSession(_ id: String) {
     guard var record = currentRunningRecord(id) else { return }
+    missingSessionRecoveries += 1
+    guard missingSessionRecoveries <= Self.maximumMissingSessionRecoveries else {
+      finish(id, state: .failed, errorMessage: "The server repeatedly discarded the upload session")
+      return
+    }
     record.sessionId = nil
     record.offset = 0
+    record.assetId = nil
     record.hasCreatedSession = false
     record.needsReconciliation = false
     guard save(record) else { return }
@@ -471,8 +565,9 @@ final class ResumableUploadEngine: NSObject {
       try slicer.validate(record.request)
       let destination = store.chunkURL(clientTaskId: id)
       try slicer.writeSlice(request: record.request, offset: record.offset, length: length, to: destination)
-      let request = try ResumableUploadRequestFactory(taskRequest: record.request)
+      var request = try ResumableUploadRequestFactory(taskRequest: record.request)
         .append(sessionId: sessionId, offset: record.offset, length: length)
+      guard authenticate(&request, for: record) else { return }
       let task = chunkSession.uploadTask(with: request, fromFile: destination)
       task.taskDescription = id
       nativeTasks[task.taskIdentifier] = task
@@ -524,9 +619,20 @@ final class ResumableUploadEngine: NSObject {
     }
     if response.statusCode == 409 {
       guard var record = currentRunningRecord(id) else { return }
-      if let offset = response.integerHeader("Upload-Offset"), offset >= 0, offset <= record.request.fileSize {
-        record.offset = offset
+      guard
+        let offset = response.integerHeader("Upload-Offset"),
+        offset >= 0,
+        offset <= record.request.fileSize
+      else {
+        finish(id, state: .failed, errorMessage: "The server returned an invalid conflict Upload-Offset")
+        return
       }
+      conflictsWithoutProgress = offset > record.offset ? 0 : conflictsWithoutProgress + 1
+      guard conflictsWithoutProgress < Self.maximumConflictsWithoutProgress else {
+        finish(id, state: .failed, errorMessage: "The server repeatedly rejected the same upload offset")
+        return
+      }
+      record.offset = offset
       record.taskIdentifier = nil
       record.needsReconciliation = true
       guard save(record) else { return }
@@ -541,11 +647,12 @@ final class ResumableUploadEngine: NSObject {
     guard var record = currentRunningRecord(id) else { return }
     record.taskIdentifier = nil
     record.needsReconciliation = false
+    conflictsWithoutProgress = 0
+    missingSessionRecoveries = 0
     if response.statusCode == 204 {
       guard
         let offset = response.integerHeader("Upload-Offset"),
-        offset > record.offset,
-        offset <= record.request.fileSize
+        offset == record.offset + min(record.chunkSize, record.request.fileSize - record.offset)
       else {
         finish(id, state: .failed, errorMessage: "The server returned an invalid committed Upload-Offset")
         return
@@ -600,8 +707,54 @@ final class ResumableUploadEngine: NSObject {
     finish(id, state: paused ? .paused : .failed, errorMessage: response.errorMessage)
   }
 
+  private static func tokenHash(_ token: String) -> String {
+    SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+  }
+
+  private func matchingToken(_ record: ResumableUploadTaskRecord) -> String? {
+    guard let token = accessTokenProvider(record.request.serverEndpoint), !token.isEmpty,
+      Self.tokenHash(token) == record.accessTokenHash else { return nil }
+    return token
+  }
+
+  private func authenticate(_ request: inout URLRequest, for record: ResumableUploadTaskRecord) -> Bool {
+    guard let url = request.url, let token = matchingToken(record) else {
+      failAccountMismatch(record.request.clientTaskId)
+      return false
+    }
+    let name = AuthCookie.accessToken.name
+    let cookies = URLSessionManager.cookieStorage.cookies(for: url) ?? []
+    var values = cookies.filter { $0.name != name }.map { "\($0.name)=\($0.value)" }
+    values.append("\(name)=\(token)")
+    request.httpShouldHandleCookies = false
+    request.setValue(values.joined(separator: "; "), forHTTPHeaderField: "Cookie")
+    return true
+  }
+
+  private func failAccountMismatch(_ id: String) {
+    if activeTaskId == id, let taskIdentifier = records[id]?.taskIdentifier, nativeTasks[taskIdentifier] != nil {
+      cancelControlRequest()
+      nativeTasks[taskIdentifier]?.cancel()
+      finish(
+        id,
+        state: .failed,
+        errorMessage: "The upload account no longer matches the signed-in account",
+        preserveActive: true
+      )
+      return
+    }
+    finish(id, state: .failed, errorMessage: "The upload account no longer matches the signed-in account")
+  }
+
   private func currentRunningRecord(_ id: String) -> ResumableUploadTaskRecord? {
-    guard activeTaskId == id, let record = records[id], record.state == .running else { return nil }
+    guard activeTaskId == id, var record = records[id], record.state == .running else { return nil }
+    guard matchingToken(record) != nil else {
+      failAccountMismatch(id)
+      return nil
+    }
+    if record.request.headers.isEmpty {
+      record.request.headers = UserDefaults.group.dictionary(forKey: HEADERS_KEY) as? [String: String] ?? [:]
+    }
     return record
   }
 
@@ -609,7 +762,8 @@ final class ResumableUploadEngine: NSObject {
     _ id: String,
     state: ResumableUploadTaskState,
     assetId: String? = nil,
-    errorMessage: String? = nil
+    errorMessage: String? = nil,
+    preserveActive: Bool = false
   ) {
     guard var record = records[id] else { return }
     record.state = state
@@ -624,10 +778,15 @@ final class ResumableUploadEngine: NSObject {
     }
     store.removeChunk(clientTaskId: id)
     guard save(record) else { return }
+    if state == .completed || state == .failed || state == .cancelled || state == .unsupported {
+      store.removeSource(clientTaskId: id)
+    }
     emitProgress(record.result)
     onComplete?(record.result)
     completeWaitersOnce(for: record)
-    clearActive(id)
+    if !preserveActive {
+      clearActive(id)
+    }
   }
 
   private func clearActive(_ id: String) {
@@ -675,11 +834,15 @@ final class ResumableUploadEngine: NSObject {
     failed.needsReconciliation = true
     records[id] = failed
     try? store.save(failed)
-    completeWaitersOnce(for: failed)
+    store.removeSource(clientTaskId: id)
     if previousResult != failed.result || hasPendingWaiters {
       onComplete?(failed.result)
     }
+    completeWaitersOnce(for: failed)
 
+    if activeTaskId == id {
+      cancelControlRequest()
+    }
     if let nativeTask, activeTaskId == id {
       nativeTask.cancel()
     } else {

@@ -52,10 +52,11 @@ struct ResumableUploadHTTPResponse {
 }
 
 protocol ResumableUploadControlTransport {
+  @discardableResult
   func perform(
     _ request: URLRequest,
     completion: @escaping (Result<ResumableUploadHTTPResponse, Error>) -> Void
-  )
+  ) -> (() -> Void)?
 }
 
 final class URLSessionResumableUploadControlTransport: ResumableUploadControlTransport {
@@ -65,11 +66,12 @@ final class URLSessionResumableUploadControlTransport: ResumableUploadControlTra
     self.session = session
   }
 
+  @discardableResult
   func perform(
     _ request: URLRequest,
     completion: @escaping (Result<ResumableUploadHTTPResponse, Error>) -> Void
-  ) {
-    session.dataTask(with: request) { data, response, error in
+  ) -> (() -> Void)? {
+    let task = session.dataTask(with: request) { data, response, error in
       if let error {
         completion(.failure(error))
         return
@@ -79,7 +81,9 @@ final class URLSessionResumableUploadControlTransport: ResumableUploadControlTra
         return
       }
       completion(.success(ResumableUploadHTTPResponse(response, body: data)))
-    }.resume()
+    }
+    task.resume()
+    return { task.cancel() }
   }
 }
 

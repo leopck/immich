@@ -38,6 +38,7 @@ import native_video_player
   }
 
   public static func cancelPlugins(with engine: FlutterEngine) {
+    ResumableUploadApiImpl.shared.detach(from: engine.binaryMessenger)
     (engine.valuePublished(byPlugin: NativeSyncApiImpl.name) as? NativeSyncApiImpl)?.detachFromEngine()
   }
 

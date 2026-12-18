@@ -63,7 +63,7 @@ final class ResumableUploadFileTests: XCTestCase {
     try store.save(record)
     let restored = try XCTUnwrap(ResumableUploadTaskStore(rootDirectory: root).load(clientTaskId: "task"))
 
-    XCTAssertEqual(restored.request.headers, ["Authorization": "Bearer secret"])
+    XCTAssertEqual(restored.request.headers, [:])
     XCTAssertEqual(restored.sessionId, "session-id")
     XCTAssertEqual(restored.chunkSize, 7)
     XCTAssertEqual(restored.offset, 63)
@@ -71,6 +71,15 @@ final class ResumableUploadFileTests: XCTestCase {
     XCTAssertEqual(restored.taskIdentifier, 19)
     XCTAssertTrue(restored.hasCreatedSession)
     XCTAssertTrue(restored.needsReconciliation)
+    XCTAssertEqual(try ResumableUploadTaskStore(rootDirectory: root).loadAll().count, 1)
+    let storedURL = try XCTUnwrap(FileManager.default.contentsOfDirectory(
+      at: root,
+      includingPropertiesForKeys: nil
+    ).first(where: { $0.pathExtension == "json" }))
+    let storedText = try String(contentsOf: storedURL, encoding: .utf8)
+    XCTAssertFalse(storedText.contains("Bearer secret"))
+
+    try Data("not-json".utf8).write(to: root.appendingPathComponent("damaged.json"))
     XCTAssertEqual(try ResumableUploadTaskStore(rootDirectory: root).loadAll().count, 1)
   }
 

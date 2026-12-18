@@ -5,26 +5,30 @@ final class ResumableUploadApiImpl: ResumableUploadApi {
   static let shared = ResumableUploadApiImpl()
 
   private let engine: ResumableUploadEngine
-  private var eventApi: ResumableUploadEventApi?
+  private var eventApis: [ObjectIdentifier: ResumableUploadEventApi] = [:]
 
   init(engine: ResumableUploadEngine = .shared) {
     self.engine = engine
     engine.onProgress = { [weak self] result in
       guard let progress = self?.progress(result) else { return }
       DispatchQueue.main.async {
-        self?.eventApi?.onProgress(progress: progress) { _ in }
+        self?.eventApis.values.forEach { $0.onProgress(progress: progress) { _ in } }
       }
     }
     engine.onComplete = { [weak self] result in
       guard let result = self?.result(result) else { return }
       DispatchQueue.main.async {
-        self?.eventApi?.onComplete(result: result) { _ in }
+        self?.eventApis.values.forEach { $0.onComplete(result: result) { _ in } }
       }
     }
   }
 
   func attach(to messenger: FlutterBinaryMessenger) {
-    eventApi = ResumableUploadEventApi(binaryMessenger: messenger)
+    eventApis[ObjectIdentifier(messenger)] = ResumableUploadEventApi(binaryMessenger: messenger)
+  }
+
+  func detach(from messenger: FlutterBinaryMessenger) {
+    eventApis.removeValue(forKey: ObjectIdentifier(messenger))
   }
 
   func upload(

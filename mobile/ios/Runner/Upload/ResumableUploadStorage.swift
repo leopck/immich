@@ -46,6 +46,7 @@ struct ResumableUploadTaskRecord: Codable {
 
   var request: ResumableUploadTaskRequest
   var sessionId: String?
+  var accessTokenHash: String?
   var chunkSize: Int64
   var offset: Int64
   var state: ResumableUploadTaskState
@@ -59,6 +60,7 @@ struct ResumableUploadTaskRecord: Codable {
   init(request: ResumableUploadTaskRequest) {
     self.request = request
     sessionId = nil
+    accessTokenHash = nil
     chunkSize = Self.defaultChunkSize
     offset = 0
     state = .queued
@@ -87,6 +89,8 @@ protocol ResumableUploadTaskStoring {
   func save(_ record: ResumableUploadTaskRecord) throws
   func chunkURL(clientTaskId: String) -> URL
   func removeChunk(clientTaskId: String)
+  func sourceURL(clientTaskId: String) -> URL
+  func removeSource(clientTaskId: String)
 }
 
 struct ResumableUploadUnavailableTaskStore: ResumableUploadTaskStoring {
@@ -109,6 +113,14 @@ struct ResumableUploadUnavailableTaskStore: ResumableUploadTaskStoring {
 
   func chunkURL(clientTaskId: String) -> URL {
     rootDirectory.appendingPathComponent("\(clientTaskId.hashValue).chunk")
+  }
+
+  func sourceURL(clientTaskId: String) -> URL {
+    rootDirectory.appendingPathComponent("\(clientTaskId.hashValue).source")
+  }
+
+  func removeSource(clientTaskId: String) {
+    try? FileManager.default.removeItem(at: sourceURL(clientTaskId: clientTaskId))
   }
 
   func removeChunk(clientTaskId: String) {
@@ -151,15 +163,17 @@ struct ResumableUploadTaskStore {
       includingPropertiesForKeys: nil,
       options: [.skipsHiddenFiles]
     )
-    return try urls
+    return urls
       .filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".tmp.json") }
       .sorted { $0.lastPathComponent < $1.lastPathComponent }
-      .map { try decoder.decode(ResumableUploadTaskRecord.self, from: Data(contentsOf: $0)) }
+      .compactMap { try? decoder.decode(ResumableUploadTaskRecord.self, from: Data(contentsOf: $0)) }
   }
 
   func save(_ record: ResumableUploadTaskRecord) throws {
+    var stored = record
+    stored.request.headers = [:]
     let url = recordURL(clientTaskId: record.request.clientTaskId)
-    let data = try encoder.encode(record)
+    let data = try encoder.encode(stored)
     try data.write(to: url, options: .atomic)
     try? fileManager.setAttributes(
       [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
@@ -169,6 +183,16 @@ struct ResumableUploadTaskStore {
 
   func chunkURL(clientTaskId: String) -> URL {
     rootDirectory.appendingPathComponent("\(filename(clientTaskId)).chunk")
+  }
+
+  func sourceURL(clientTaskId: String) -> URL {
+    rootDirectory.appendingPathComponent("\(filename(clientTaskId)).source")
+  }
+
+  func removeSource(clientTaskId: String) {
+    let url = sourceURL(clientTaskId: clientTaskId)
+    guard fileManager.fileExists(atPath: url.path) else { return }
+    try? fileManager.removeItem(at: url)
   }
 
   func removeChunk(clientTaskId: String) {

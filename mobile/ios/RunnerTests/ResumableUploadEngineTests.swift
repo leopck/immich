@@ -42,9 +42,21 @@ final class ResumableUploadEngineTests: XCTestCase {
     }
     var creationCount = 0
     let control = ResumableUploadTestControl { request in
-      creationCount += 1
-      XCTAssertEqual(request.httpMethod, "POST")
-      return .success(self.sessionResponse(offset: 0, chunkSize: 3))
+      XCTAssertFalse(request.httpShouldHandleCookies)
+      XCTAssertTrue(request.value(forHTTPHeaderField: "Cookie")?.contains("immich_access_token=test-token") == true)
+      switch request.httpMethod {
+      case "POST":
+        creationCount += 1
+        return .success(self.sessionResponse(offset: 0, chunkSize: 3))
+      case "HEAD":
+        return .success(ResumableUploadHTTPResponse(
+          statusCode: 204,
+          headers: ["Upload-Offset": "10", "Upload-Length": "10", "Upload-Complete": "?1"]
+        ))
+      default:
+        XCTFail("Unexpected control method \(request.httpMethod ?? "nil")")
+        return .failure(URLError(.badURL))
+      }
     }
     let engine = makeEngine(store: store, control: control)
     let completed = expectation(description: "completed upload")
@@ -110,13 +122,17 @@ final class ResumableUploadEngineTests: XCTestCase {
         body: Data("{\"id\":\"recovered-asset\",\"status\":\"created\"}".utf8)
       ))
     }
-    let engine = makeEngine(store: store, control: control)
+    var reconcile: (([URLSessionTask]) -> Void)?
+    let engine = makeEngine(store: store, control: control) { _, completion in
+      reconcile = completion
+    }
     let completed = expectation(description: "recovered upload")
     var recoveredResult: ResumableUploadTaskResult?
     engine.upload(makeRequest(path: source.path, size: 8)) { result in
       recoveredResult = result
       completed.fulfill()
     }
+    reconcile?([])
 
     wait(for: [completed], timeout: 5)
     XCTAssertEqual(recoveredResult?.state, .completed)
@@ -125,7 +141,9 @@ final class ResumableUploadEngineTests: XCTestCase {
     XCTAssertEqual(headCount, 1)
     XCTAssertEqual(uploaded, Data("fgh".utf8))
     let restored = try XCTUnwrap(store.load(clientTaskId: "task"))
-    XCTAssertEqual(restored.request.filePath, source.path)
+    XCTAssertEqual(restored.request.filePath, store.sourceURL(clientTaskId: "task").path)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: restored.request.filePath))
+    XCTAssertEqual(try Data(contentsOf: source), Data("abcdefgh".utf8))
     XCTAssertNil(restored.taskIdentifier)
     XCTAssertFalse(restored.needsReconciliation)
   }
@@ -314,7 +332,7 @@ final class ResumableUploadEngineTests: XCTestCase {
       }
       wait(for: [resultReceived], timeout: 2)
     }
-    XCTAssertEqual(creationCount, 1)
+    XCTAssertEqual(creationCount, 2)
   }
 
   func testNewTaskAfterReconciliationCreatesSessionAndCompletes() throws {
@@ -396,7 +414,6 @@ final class ResumableUploadEngineTests: XCTestCase {
       reconcileNativeTasks = completion
     }
     let applicationFinished = expectation(description: "application events released")
-    applicationFinished.isInverted = true
     var scheduledChunkIdentifier: Int?
     var completedResult: ResumableUploadTaskResult?
     let uploadCompleted = expectation(description: "background upload completed")
@@ -409,6 +426,7 @@ final class ResumableUploadEngineTests: XCTestCase {
     engine.handleEventsForBackgroundURLSession(
       identifier: ResumableUploadEngine.backgroundSessionIdentifier
     ) {
+      XCTAssertFalse(events.contains("application-released"))
       events.append("application-released")
       scheduledChunkIdentifier = try? store.load(clientTaskId: "task")?.taskIdentifier
       applicationFinished.fulfill()
@@ -417,9 +435,8 @@ final class ResumableUploadEngineTests: XCTestCase {
     reconcileNativeTasks?([])
 
     wait(for: [inspectionStarted], timeout: 2)
-    wait(for: [applicationFinished], timeout: 0.05)
+    XCTAssertFalse(events.contains("application-released"))
     releaseInspection.signal()
-    applicationFinished.isInverted = false
     wait(for: [applicationFinished], timeout: 2)
     XCTAssertNotNil(scheduledChunkIdentifier)
     XCTAssertTrue(events.contains("application-released"))
@@ -571,7 +588,6 @@ final class ResumableUploadEngineTests: XCTestCase {
       completed.fulfill()
     }
 
-
     wait(for: [completed], timeout: 2)
     XCTAssertEqual(receivedResults.map(\.state), [.failed])
     XCTAssertEqual(terminalResults.map(\.state), [.failed])
@@ -623,6 +639,272 @@ final class ResumableUploadEngineTests: XCTestCase {
     XCTAssertEqual(terminalResults.map(\.state), [.failed])
   }
 
+  func testCompletedUploadRecreatesSessionAfterRemoteDeletion() throws {
+    let source = try makeFile(name: "deleted-asset.mov", data: Data("abcdefgh".utf8))
+    let store = try makeStore()
+    var record = ResumableUploadTaskRecord(request: makeRequest(path: source.path, size: 8))
+    record.state = .completed
+    record.offset = 8
+    record.sessionId = "deleted-session"
+    record.assetId = "deleted-asset"
+    record.needsReconciliation = false
+    try store.save(record)
+    var methods: [String] = []
+    let control = ResumableUploadTestControl { request in
+      let method = request.httpMethod ?? ""
+      methods.append(method)
+      if method == "HEAD" {
+        return .success(ResumableUploadHTTPResponse(statusCode: 404))
+      }
+      return .success(ResumableUploadHTTPResponse(
+        statusCode: 200,
+        body: Data("{\"id\":\"replacement-asset\",\"status\":\"created\"}".utf8)
+      ))
+    }
+    let engine = makeEngine(store: store, control: control)
+    let completed = expectation(description: "remote deletion recovered")
+
+    engine.upload(makeRequest(path: source.path, size: 8)) { result in
+      XCTAssertEqual(result.state, .completed)
+      XCTAssertEqual(result.assetId, "replacement-asset")
+      completed.fulfill()
+    }
+
+    wait(for: [completed], timeout: 5)
+    XCTAssertEqual(methods, ["HEAD", "POST"])
+    XCTAssertEqual(try store.load(clientTaskId: "task")?.assetId, "replacement-asset")
+  }
+
+  func testExplicitSubmissionReplacesFailedCredentialAndMetadata() throws {
+    let source = try makeFile(name: "new-login.mov", data: Data("abcdefgh".utf8))
+    let store = try makeStore()
+    var oldRequest = makeRequest(path: "/removed-old-export.mov", size: 8)
+    oldRequest.fields = ["isFavorite": "false"]
+    var record = ResumableUploadTaskRecord(request: oldRequest)
+    record.state = .failed
+    record.sessionId = "old-login-session"
+    record.accessTokenHash = "old-login-hash"
+    try store.save(record)
+    var methods: [String] = []
+    let control = ResumableUploadTestControl { request in
+      methods.append(request.httpMethod ?? "")
+      return .success(ResumableUploadHTTPResponse(
+        statusCode: 200,
+        body: Data("{\"id\":\"new-login-asset\",\"status\":\"created\"}".utf8)
+      ))
+    }
+    let engine = makeEngine(store: store, control: control, accessToken: "new-login-token")
+    let completed = expectation(description: "new login starts a fresh upload")
+    var request = makeRequest(path: source.path, size: 8)
+    request.fields = ["isFavorite": "true"]
+
+    engine.upload(request) { result in
+      XCTAssertEqual(result.state, .completed)
+      XCTAssertEqual(result.assetId, "new-login-asset")
+      completed.fulfill()
+    }
+
+    wait(for: [completed], timeout: 5)
+    let restored = try XCTUnwrap(store.load(clientTaskId: "task"))
+    XCTAssertEqual(methods, ["POST"])
+    XCTAssertNil(restored.sessionId)
+    XCTAssertEqual(restored.request.fields, ["isFavorite": "true"])
+    XCTAssertNotEqual(restored.accessTokenHash, "old-login-hash")
+    XCTAssertNotEqual(restored.accessTokenHash, "new-login-token")
+  }
+
+  func testQueuedUploadDoesNotRunUnderDifferentCredential() throws {
+    let source = try makeFile(name: "old-account.mov", data: Data("abcdefgh".utf8))
+    let store = try makeStore()
+    var record = ResumableUploadTaskRecord(request: makeRequest(path: source.path, size: 8))
+    record.accessTokenHash = "old-account-hash"
+    try store.save(record)
+    let control = ResumableUploadTestControl { _ in
+      XCTFail("A queued task must not use another account's cookie")
+      return .failure(URLError(.userAuthenticationRequired))
+    }
+    var reconcile: (([URLSessionTask]) -> Void)?
+    let engine = makeEngine(store: store, control: control, accessToken: "new-account-token") { _, completion in
+      reconcile = completion
+    }
+    let rejected = expectation(description: "queued account mismatch rejected")
+
+    engine.onComplete = { result in
+      XCTAssertEqual(result.state, .failed)
+      XCTAssertTrue(result.errorMessage?.contains("account") == true)
+      rejected.fulfill()
+    }
+    reconcile?([])
+
+    wait(for: [rejected], timeout: 2)
+    XCTAssertEqual(try store.load(clientTaskId: "task")?.accessTokenHash, "old-account-hash")
+  }
+
+  func testSourceSurvivesDartCleanupUntilCompletion() throws {
+    let source = try makeFile(name: "temporary-source.mov", data: Data("abcdefgh".utf8))
+    let store = try makeStore()
+    let control = ResumableUploadTestControl { _ in
+      do {
+        try FileManager.default.removeItem(at: source)
+      } catch {
+        return .failure(error)
+      }
+      return .success(self.sessionResponse(offset: 0, chunkSize: 8))
+    }
+    ResumableUploadURLProtocol.handler = { _, body in
+      XCTAssertEqual(body, Data("abcdefgh".utf8))
+      return .success(ResumableUploadURLProtocol.Payload(
+        statusCode: 200,
+        body: Data("{\"id\":\"durable-source-asset\",\"status\":\"created\"}".utf8)
+      ))
+    }
+    let engine = makeEngine(store: store, control: control)
+    let completed = expectation(description: "durable source completed")
+
+    engine.upload(makeRequest(path: source.path, size: 8)) { result in
+      XCTAssertEqual(result.state, .completed)
+      completed.fulfill()
+    }
+
+    wait(for: [completed], timeout: 5)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: store.sourceURL(clientTaskId: "task").path))
+  }
+
+  func testRepeatedOffsetConflictsStopAfterThreeAttempts() throws {
+    let source = try makeFile(name: "conflict-loop.mov", data: Data("abcdefgh".utf8))
+    let store = try makeStore()
+    var headCount = 0
+    let control = ResumableUploadTestControl { request in
+      if request.httpMethod == "POST" {
+        return .success(self.sessionResponse(offset: 0, chunkSize: 8))
+      }
+      headCount += 1
+      return .success(ResumableUploadHTTPResponse(
+        statusCode: 204,
+        headers: ["Upload-Offset": "0", "Upload-Length": "8"]
+      ))
+    }
+    var appendCount = 0
+    ResumableUploadURLProtocol.handler = { _, _ in
+      appendCount += 1
+      return .success(ResumableUploadURLProtocol.Payload(
+        statusCode: 409,
+        headers: ["Upload-Offset": "0"]
+      ))
+    }
+    let engine = makeEngine(store: store, control: control)
+    let failed = expectation(description: "bounded offset conflicts")
+
+    engine.upload(makeRequest(path: source.path, size: 8)) { result in
+      XCTAssertEqual(result.state, .failed)
+      XCTAssertTrue(result.errorMessage?.contains("repeatedly rejected") == true)
+      failed.fulfill()
+    }
+
+    wait(for: [failed], timeout: 5)
+    XCTAssertEqual(appendCount, 3)
+    XCTAssertEqual(headCount, 2)
+  }
+
+  func testRepeatedMissingSessionsStopAfterBoundedRecovery() throws {
+    let source = try makeFile(name: "missing-loop.mov", data: Data("abcdefgh".utf8))
+    let store = try makeStore()
+    var creationCount = 0
+    let control = ResumableUploadTestControl { _ in
+      creationCount += 1
+      return .success(self.sessionResponse(offset: 0, chunkSize: 8))
+    }
+    var appendCount = 0
+    ResumableUploadURLProtocol.handler = { _, _ in
+      appendCount += 1
+      return .success(ResumableUploadURLProtocol.Payload(statusCode: 404))
+    }
+    let engine = makeEngine(store: store, control: control)
+    let failed = expectation(description: "bounded missing session recovery")
+
+    engine.upload(makeRequest(path: source.path, size: 8)) { result in
+      XCTAssertEqual(result.state, .failed)
+      XCTAssertTrue(result.errorMessage?.contains("repeatedly discarded") == true)
+      failed.fulfill()
+    }
+
+    wait(for: [failed], timeout: 5)
+    XCTAssertEqual(creationCount, 4)
+    XCTAssertEqual(appendCount, 4)
+  }
+
+  func testAppendRejectsUnexpectedCommittedOffset() throws {
+    let source = try makeFile(name: "wrong-offset.mov", data: Data("abcdefgh".utf8))
+    let store = try makeStore()
+    let control = ResumableUploadTestControl { _ in
+      .success(self.sessionResponse(offset: 0, chunkSize: 4))
+    }
+    ResumableUploadURLProtocol.handler = { _, _ in
+      .success(ResumableUploadURLProtocol.Payload(
+        statusCode: 204,
+        headers: ["Upload-Offset": "8"]
+      ))
+    }
+    let engine = makeEngine(store: store, control: control)
+    let failed = expectation(description: "unexpected committed offset")
+
+    engine.upload(makeRequest(path: source.path, size: 8)) { result in
+      XCTAssertEqual(result.state, .failed)
+      XCTAssertEqual(result.offset, 0)
+      XCTAssertTrue(result.errorMessage?.contains("invalid committed Upload-Offset") == true)
+      failed.fulfill()
+    }
+
+    wait(for: [failed], timeout: 5)
+    XCTAssertEqual(try store.load(clientTaskId: "task")?.offset, 0)
+  }
+
+  func testCancellingControlRequestReleasesNextUploadAndIgnoresLateResult() throws {
+    let firstSource = try makeFile(name: "cancel-control.mov", data: Data("abcdefgh".utf8))
+    let secondSource = try makeFile(name: "next-control.mov", data: Data("uvwxyz".utf8))
+    let store = try makeStore()
+    let firstStarted = expectation(description: "first creation started")
+    let releaseFirst = DispatchSemaphore(value: 0)
+    var creationCount = 0
+    var cancellationCount = 0
+    let control = ResumableUploadTestControl { _ in
+      creationCount += 1
+      if creationCount == 1 {
+        firstStarted.fulfill()
+        XCTAssertEqual(releaseFirst.wait(timeout: .now() + 2), .success)
+      }
+      return .success(self.sessionResponse(offset: 0, chunkSize: 8))
+    }
+    control.onCancel = { cancellationCount += 1 }
+    ResumableUploadURLProtocol.handler = { _, body in
+      XCTAssertEqual(body, Data("uvwxyz".utf8))
+      return .success(ResumableUploadURLProtocol.Payload(
+        statusCode: 200,
+        body: Data("{\"id\":\"next-asset\",\"status\":\"created\"}".utf8)
+      ))
+    }
+    let engine = makeEngine(store: store, control: control)
+    let cancelled = expectation(description: "first upload cancelled")
+    let completed = expectation(description: "next upload completed")
+    engine.upload(makeRequest(path: firstSource.path, size: 8)) { _ in }
+    engine.upload(makeRequest(path: secondSource.path, size: 6, clientTaskId: "second")) { result in
+      XCTAssertEqual(result.state, .completed)
+      XCTAssertEqual(result.assetId, "next-asset")
+      completed.fulfill()
+    }
+    wait(for: [firstStarted], timeout: 2)
+
+    engine.cancel(clientTaskId: "task") { result in
+      XCTAssertEqual(result.state, .cancelled)
+      cancelled.fulfill()
+    }
+
+    wait(for: [cancelled, completed], timeout: 5)
+    XCTAssertEqual(cancellationCount, 1)
+    releaseFirst.signal()
+  }
+
   private func makeStore() throws -> ResumableUploadTaskStore {
     try ResumableUploadTaskStore(rootDirectory: directory.appendingPathComponent("state", isDirectory: true))
   }
@@ -636,21 +918,22 @@ final class ResumableUploadEngineTests: XCTestCase {
   private func makeEngine(
     store: ResumableUploadTaskStoring,
     control: ResumableUploadTestControl,
-    nativeTaskProvider: ((
+    accessToken: String? = "test-token",
+    nativeTaskProvider: @escaping (
       URLSession,
       @escaping ([URLSessionTask]) -> Void
-    ) -> Void)? = nil
+    ) -> Void = { session, completion in
+      session.getAllTasks { tasks in completion(tasks) }
+    }
   ) -> ResumableUploadEngine {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [ResumableUploadURLProtocol.self]
-    let provider = nativeTaskProvider ?? { session, completion in
-      session.getAllTasks(completionHandler: completion)
-    }
     return ResumableUploadEngine(
       store: store,
       chunkConfiguration: configuration,
       control: control,
-      nativeTaskProvider: provider
+      accessTokenProvider: { _ in accessToken },
+      nativeTaskProvider: nativeTaskProvider
     )
   }
 
@@ -716,22 +999,33 @@ private final class ResumableUploadFailingStore: ResumableUploadTaskStoring {
   func removeChunk(clientTaskId: String) {
     base.removeChunk(clientTaskId: clientTaskId)
   }
+
+  func sourceURL(clientTaskId: String) -> URL {
+    base.sourceURL(clientTaskId: clientTaskId)
+  }
+
+  func removeSource(clientTaskId: String) {
+    base.removeSource(clientTaskId: clientTaskId)
+  }
 }
 
 private final class ResumableUploadTestControl: ResumableUploadControlTransport {
   private let handler: (URLRequest) -> Result<ResumableUploadHTTPResponse, Error>
+  var onCancel: (() -> Void)?
 
   init(handler: @escaping (URLRequest) -> Result<ResumableUploadHTTPResponse, Error>) {
     self.handler = handler
   }
 
+  @discardableResult
   func perform(
     _ request: URLRequest,
     completion: @escaping (Result<ResumableUploadHTTPResponse, Error>) -> Void
-  ) {
+  ) -> (() -> Void)? {
     DispatchQueue.global().async {
       completion(self.handler(request))
     }
+    return { self.onCancel?() }
   }
 }
 
