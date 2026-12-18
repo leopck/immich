@@ -18,7 +18,7 @@ import numpy as np
 import onnxruntime as ort
 from immich_model.runtime import RewriteContext, RewritePlan, plan_rewrites
 from numpy.typing import NDArray
-from onnxruntime.capi.onnxruntime_pybind11_state import Fail, InvalidProtobuf
+from onnxruntime.capi.onnxruntime_pybind11_state import EPFail, Fail, InvalidProtobuf
 from pydantic import BaseModel
 
 from immich_ml.schemas import ModelInput, SessionNode, Shape
@@ -105,16 +105,16 @@ class OrtGraph:
         with self.lock:
             if self._use_iobinding:
                 binding = self._session.io_binding()
-                kept: list[NDArray[Any]] = []
                 try:
                     for name, array in input_feed.items():
                         contiguous = array if array.flags.c_contiguous else np.ascontiguousarray(array)
-                        kept.append(contiguous)
-                        binding.bind_ortvalue_input(name, ort.OrtValue.ortvalue_from_numpy(contiguous))
+                        binding.bind_cpu_input(name, contiguous)
                     for name in output_names or self._output_names:
                         binding.bind_output(name)
                     self._session.run_with_iobinding(binding, run_options)
                     outputs: list[NDArray[Any]] = binding.copy_outputs_to_cpu()
+                except EPFail:
+                    outputs = self._session.run(output_names, input_feed, run_options)
                 finally:
                     binding.clear_binding_inputs()
                     binding.clear_binding_outputs()

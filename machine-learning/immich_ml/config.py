@@ -78,7 +78,7 @@ class Settings(BaseSettings):
     max_batch_size: MaxBatchSize = MaxBatchSize()
     model_organization: ModelOrganization = ModelOrganization.APP
     model_revision: str = "v2"
-    opencl_preprocess: bool = True
+    opencl_preprocess: bool = False
     openvino_performance_hint: Literal["THROUGHPUT", "LATENCY"] = "THROUGHPUT"
 
     @property

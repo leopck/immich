@@ -82,6 +82,9 @@ def align(destination: Path) -> None:
                 length_at.update((int(offset), int(length)) for offset, length, _ in triples)
                 packs.append((entry, blob_key, triples))
 
+    if not length_at:
+        return
+
     moved, cursor = {}, 0
     for offset in sorted(length_at):
         cursor += -cursor % (4096 if length_at[offset] > 1 << 20 else 64)

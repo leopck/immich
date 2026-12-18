@@ -83,6 +83,9 @@ class TestBase:
 
         assert Settings().worker_timeout == 900
 
+    def test_disables_opencl_preprocessing_by_default(self) -> None:
+        assert Settings().opencl_preprocess is False
+
     def test_worker_timeout_env_override(self, monkeypatch: MonkeyPatch) -> None:
         monkeypatch.setenv("DEVICE", "rocm")
         monkeypatch.setenv("MACHINE_LEARNING_WORKER_TIMEOUT", "1200")
@@ -534,6 +537,17 @@ class TestOrtSessions:
             {"device_type": "CPU", "cache_dir": "/cache/ViT-B-32__openai/openvino/batch1"}
         ]
 
+    @pytest.mark.ov_device_ids(["GPU.0", "CPU"])
+    def test_sets_openvino_gpu_performance_hint(
+        self, ort_session: mock.Mock, ov_device_ids: list[str], mocker: MockerFixture
+    ) -> None:
+        mocker.patch.object(settings, "openvino_performance_hint", "LATENCY")
+
+        ort_sessions("/cache/ViT-B-32__openai/model.onnx", providers=["OpenVINOExecutionProvider"])
+
+        load_config = json.loads(given_options(ort_session)[0]["load_config"])
+        assert load_config["GPU"]["PERFORMANCE_HINT"] == "LATENCY"
+
     def test_sets_provider_options_for_cuda(self, ort_session: mock.Mock) -> None:
         os.environ["MACHINE_LEARNING_DEVICE_ID"] = "1"
 
@@ -861,6 +875,15 @@ class TestPreparedGraphs:
         assert spec.facts.half is half
         assert narrowed == (spec.directory / "model_fp16.onnx" if half else spec.model_path)
         assert derive.called is half
+
+    def test_leaves_a_model_without_external_regions_alone(self, tmp_path: Path) -> None:
+        model = linear_graph(tmp_path)
+        original = model.read_bytes()
+
+        prepare_module.align(model)
+
+        assert model.read_bytes() == original
+        assert not (tmp_path / "model.data").exists()
 
     def test_moves_skewed_regions_onto_the_boundary_without_losing_a_byte(self, tmp_path: Path) -> None:
         import onnx
@@ -2628,6 +2651,16 @@ class TestPredictionEndpoints:
 
 
 class TestGpuPreprocessAndIOBinding:
+    def test_opencl_initialization_failure_uses_cpu(self, mocker: MockerFixture) -> None:
+        import cv2
+
+        from immich_ml.models import gpu_preprocess
+
+        mocker.patch.object(settings, "opencl_preprocess", True)
+        mocker.patch.object(cv2.ocl, "haveOpenCL", side_effect=cv2.error("OpenCL unavailable"))
+
+        assert gpu_preprocess.opencl_available() is False
+
     def test_letterbox_rgb_opencl_uses_umat_without_intermediate_readback(self, mocker: MockerFixture) -> None:
         import cv2
 
@@ -2705,7 +2738,66 @@ class TestGpuPreprocessAndIOBinding:
         assert int(dst[0, 0, 0, 0]) == 7
         assert int(dst[2, 111, 111, 2]) == 7
 
-    def test_ort_graph_iobinding_runs_real_onnx_model(self, tmp_path: Path, mocker: MockerFixture) -> None:
+    def test_letterbox_opencl_failure_falls_back_to_cpu(self, mocker: MockerFixture) -> None:
+        import cv2
+
+        from immich_ml.models import gpu_preprocess
+
+        image = np.arange(20 * 30 * 3, dtype=np.uint8).reshape(20, 30, 3)
+        mocker.patch.object(gpu_preprocess, "opencl_available", side_effect=[True, False])
+        mocker.patch.object(gpu_preprocess, "_to_umat", side_effect=cv2.error("OpenCL unavailable"))
+
+        actual, actual_scale = gpu_preprocess.letterbox_rgb(image, 16)
+        expected, expected_scale = gpu_preprocess.letterbox_rgb(image, 16)
+
+        np.testing.assert_array_equal(actual, expected)
+        assert actual_scale == expected_scale
+
+    @pytest.mark.parametrize("shape", [(1, 4096), (4096, 1)])
+    def test_letterbox_keeps_extreme_aspect_ratios_nonzero(self, shape: tuple[int, int], mocker: MockerFixture) -> None:
+        from immich_ml.models import gpu_preprocess
+
+        mocker.patch.object(gpu_preprocess, "opencl_available", return_value=False)
+
+        canvas, scale = gpu_preprocess.letterbox_rgb(np.zeros((*shape, 3), dtype=np.uint8), 640)
+
+        assert canvas.shape == (640, 640, 3)
+        assert scale > 0
+
+    def test_warp_affine_opencl_failure_falls_back_to_cpu(self, mocker: MockerFixture) -> None:
+        import cv2
+
+        from immich_ml.models import gpu_preprocess
+
+        image = np.arange(20 * 30 * 3, dtype=np.uint8).reshape(20, 30, 3)
+        matrices = [np.eye(2, 3, dtype=np.float32) for _ in range(2)]
+        mocker.patch.object(gpu_preprocess, "opencl_available", side_effect=[True, False])
+        mocker.patch.object(gpu_preprocess, "_to_umat", side_effect=cv2.error("OpenCL unavailable"))
+        actual = np.empty((2, 8, 8, 3), dtype=np.uint8)
+        expected = np.empty_like(actual)
+
+        gpu_preprocess.warp_affine_batch_rgb(image, matrices, 8, actual)
+        gpu_preprocess.warp_affine_batch_rgb(image, matrices, 8, expected)
+
+        np.testing.assert_array_equal(actual, expected)
+
+    def test_resize_into_opencl_failure_falls_back_to_cpu(self, mocker: MockerFixture) -> None:
+        import cv2
+
+        from immich_ml.models import gpu_preprocess
+
+        image = np.arange(20 * 30 * 3, dtype=np.uint8).reshape(20, 30, 3)
+        mocker.patch.object(gpu_preprocess, "opencl_available", side_effect=[True, False])
+        mocker.patch.object(gpu_preprocess, "_to_umat", side_effect=cv2.error("OpenCL unavailable"))
+        actual = np.empty((8, 12, 3), dtype=np.uint8)
+        expected = np.empty_like(actual)
+
+        gpu_preprocess.resize_rgb_into(image, 12, 8, actual)
+        gpu_preprocess.resize_rgb_into(image, 12, 8, expected)
+
+        np.testing.assert_array_equal(actual, expected)
+
+    def test_ort_graph_iobinding_runs_real_onnx_model(self, tmp_path: Path) -> None:
         import onnx
         from onnx import TensorProto, helper
 
@@ -2718,7 +2810,6 @@ class TestGpuPreprocessAndIOBinding:
         model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=10)
         model_path = tmp_path / "model.onnx"
         onnx.save(model, model_path.as_posix())
-        mocker.patch("immich_ml.sessions.ort.prepared", return_value=model_path)
 
         spec = GraphSpec(
             model_path=model_path,
@@ -2735,3 +2826,38 @@ class TestGpuPreprocessAndIOBinding:
         assert len(outputs) == 1
         assert outputs[0].dtype == np.float32
         assert np.array_equal(outputs[0], pixels.astype(np.float32))
+
+        reversed_channels = pixels[:, :, :, ::-1]
+        assert reversed_channels.flags.c_contiguous is False
+        reversed_outputs = ort_graph.run(None, {"image": reversed_channels})
+        np.testing.assert_array_equal(reversed_outputs[0], reversed_channels.astype(np.float32))
+
+        np.testing.assert_array_equal(ort_graph.run([], {"image": pixels})[0], outputs[0])
+
+    def test_iobinding_preserves_execution_provider_fallback(self, mocker: MockerFixture) -> None:
+        from onnxruntime.capi.onnxruntime_pybind11_state import EPFail
+
+        from immich_ml.sessions.ort import GraphSpec, OrtGraph
+
+        session = mock.create_autospec(ort.InferenceSession, instance=True)
+        session.get_inputs.return_value = [SimpleNamespace(name="image", shape=[1, 4, 4, 3], type="tensor(uint8)")]
+        session.get_outputs.return_value = [SimpleNamespace(name="out")]
+        session.run_with_iobinding.side_effect = EPFail("GPU execution failed")
+        expected = [np.zeros((1, 4, 4, 3), dtype=np.float32)]
+        session.run.return_value = expected
+        mocker.patch("immich_ml.sessions.ort.prepared", return_value=Path("/cache/model.onnx"))
+        mocker.patch.object(GraphSpec, "session", return_value=session)
+        spec = GraphSpec(
+            model_path=Path("/cache/model.onnx"),
+            pins={"batch": 1},
+            overrides=[],
+            providers=["CPUExecutionProvider"],
+            disabled_optimizers=[],
+        )
+        graph = OrtGraph(spec)
+        feed = {"image": np.zeros((1, 4, 4, 3), dtype=np.uint8)}
+
+        assert graph.run(None, feed) is expected
+        session.run.assert_called_once_with(None, feed, None)
+        session.io_binding.return_value.clear_binding_inputs.assert_called_once_with()
+        session.io_binding.return_value.clear_binding_outputs.assert_called_once_with()
