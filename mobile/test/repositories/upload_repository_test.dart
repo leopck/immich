@@ -118,6 +118,20 @@ void main() {
     verify(() => client.send(any())).called(2);
   });
 
+  test('does not resend a file after the account endpoint changes', () async {
+    final endpoint = Store.get(StoreKey.serverEndpoint);
+    addTearDown(() => Store.put(StoreKey.serverEndpoint, endpoint));
+    stubSend((_) async {
+      await Store.put(StoreKey.serverEndpoint, 'https://other.example/api');
+      throw http.ClientException('Broken pipe');
+    });
+
+    final result = await upload();
+
+    expect(result.isCancelled, isTrue);
+    verify(() => client.send(any())).called(1);
+  });
+
   test('a second transport failure is an error, no third send', () async {
     stubSend((_) => throw http.ClientException('Connection reset'));
 

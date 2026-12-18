@@ -98,7 +98,10 @@ void main() {
     return repository.upload(
       file: file,
       originalFileName: 'photo.jpg',
-      fields: const {'deviceAssetId': 'local-1', 'isFavorite': 'false'},
+      fields: const {
+        'isFavorite': 'false',
+        'metadata': '[{"key":"mobile-app","value":{"iCloudId":"cloud-1"}}]',
+      },
       cancelToken: cancelToken,
       onProgress: onProgress,
       localId: localId,
@@ -131,7 +134,6 @@ void main() {
               jsonEncode([
                 'https://example.com/api',
                 'admin',
-                'device-1',
                 'local-1:asset',
                 _validChecksum,
               ]),
@@ -146,13 +148,24 @@ void main() {
       expect(captured.fileSize, 5);
       expect(captured.checksum, _validChecksum);
       expect(captured.fields, {
-        'deviceAssetId': 'local-1',
+        'iCloudId': 'cloud-1',
         'isFavorite': 'false',
       });
       expect(captured.requiresWifi, isTrue);
       verifyNever(() => file.readAsBytes());
     },
   );
+
+  test('does not send an asset to a server selected during hashing', () async {
+    when(() => file.openRead()).thenAnswer((_) async* {
+      await Store.put(StoreKey.serverEndpoint, 'https://other.example/api');
+      yield [104, 101, 108, 108, 111];
+    });
+    addTearDown(() => Store.put(StoreKey.serverEndpoint, 'https://example.com/api'));
+
+    await expectLater(upload(checksum: null), throwsStateError);
+    verifyNever(() => api.upload(any()));
+  });
 
   test(
     'reuses an exact lowercase SHA-1 without reading file contents',
@@ -168,8 +181,16 @@ void main() {
     },
   );
 
+  test('reuses the native sync base64 hash with the same task identity as hex', () async {
+    final cached = await upload(checksum: 'qvTGHdzF6KLavt4PO0gs2a6pQ00=');
+    final fromHex = await upload();
+
+    expect(cached.clientTaskId, fromHex.clientTaskId);
+    verifyNever(() => file.openRead());
+  });
+
   test(
-    'recomputes a supplied checksum that is not exactly lowercase SHA-1',
+    'recomputes an unrecognized checksum',
     () async {
       when(() => file.openRead()).thenAnswer(
         (_) => Stream.fromIterable(const [

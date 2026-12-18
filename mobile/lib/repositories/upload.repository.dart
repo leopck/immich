@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:background_downloader/background_downloader.dart';
-import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:http/http.dart';
 import 'package:immich_mobile/constants/constants.dart';
@@ -17,6 +16,8 @@ import 'package:logging/logging.dart';
 final uploadRepositoryProvider = Provider((ref) => UploadRepository());
 
 class UploadRepository {
+  static const resumableThreshold = 50 * 1024 * 1024;
+
   final Logger logger = Logger('UploadRepository');
   final ResumableUploadRepository _resumableUploadRepository;
   void Function(TaskStatusUpdate)? onUploadStatus;
@@ -74,8 +75,13 @@ class UploadRepository {
     String? checksum,
     bool requiresWifi = true,
   }) async {
-    if (file.lengthSync() > 50 * 1024 * 1024) {
-      try {
+    if (cancelToken?.isCompleted ?? false) {
+      return UploadResult.cancelled();
+    }
+    try {
+      if (file.lengthSync() > resumableThreshold) {
+        final endpoint = Store.get(StoreKey.serverEndpoint);
+        final userId = Store.tryGet(StoreKey.currentUser)?.id;
         final result = await _resumableUploadRepository.upload(
           file: file,
           originalFileName: originalFileName,
@@ -86,16 +92,10 @@ class UploadRepository {
           checksum: checksum,
           requiresWifi: requiresWifi,
         );
-        if (result.state == ResumableUploadState.unsupported) {
-          return await _uploadMultipart(
-            file: file,
-            originalFileName: originalFileName,
-            fields: fields,
-            cancelToken: cancelToken,
-            onProgress: onProgress,
-            logContext: logContext,
-            httpClient: httpClient,
-          );
+        if ((cancelToken?.isCompleted ?? false) ||
+            endpoint != Store.tryGet(StoreKey.serverEndpoint) ||
+            userId != Store.tryGet(StoreKey.currentUser)?.id) {
+          return UploadResult.cancelled();
         }
         if (result.state == ResumableUploadState.completed && result.assetId != null) {
           return UploadResult.success(remoteAssetId: result.assetId!);
@@ -103,21 +103,13 @@ class UploadRepository {
         if (result.state == ResumableUploadState.cancelled) {
           return UploadResult.cancelled();
         }
-        return UploadResult.error(errorMessage: result.errorMessage ?? 'Resumable upload did not complete');
-      } on MissingPluginException {
-        return _uploadMultipart(
-          file: file,
-          originalFileName: originalFileName,
-          fields: fields,
-          cancelToken: cancelToken,
-          onProgress: onProgress,
-          logContext: logContext,
-          httpClient: httpClient,
-        );
-      } catch (error, stackTrace) {
-        logger.warning('Resumable upload $logContext failed', error, stackTrace);
-        return UploadResult(isSuccess: false, isCancelled: false, errorMessage: error.toString(), error: error);
+        if (result.state != ResumableUploadState.unsupported) {
+          return UploadResult.error(errorMessage: result.errorMessage ?? 'Resumable upload did not complete');
+        }
       }
+    } catch (error, stackTrace) {
+      logger.warning('Upload $logContext failed', error, stackTrace);
+      return UploadResult(isSuccess: false, isCancelled: false, errorMessage: error.toString(), error: error);
     }
 
     return _uploadMultipart(
@@ -141,6 +133,7 @@ class UploadRepository {
     Client? httpClient,
   }) async {
     final String savedEndpoint = Store.get(StoreKey.serverEndpoint);
+    final userId = Store.tryGet(StoreKey.currentUser)?.id;
 
     ProgressMultipartRequest buildRequest() {
       final request = ProgressMultipartRequest(
@@ -162,6 +155,11 @@ class UploadRepository {
       } on RequestAbortedException {
         rethrow;
       } on ClientException catch (error) {
+        if ((cancelToken?.isCompleted ?? false) ||
+            savedEndpoint != Store.tryGet(StoreKey.serverEndpoint) ||
+            userId != Store.tryGet(StoreKey.currentUser)?.id) {
+          return UploadResult.cancelled();
+        }
         logger.warning("Upload $logContext failed before a response, resending once", error);
         response = await client.send(buildRequest());
       }

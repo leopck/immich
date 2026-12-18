@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -16,7 +17,6 @@ import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/store.repository.dart';
 import 'package:immich_mobile/services/background_upload.service.dart';
-import 'package:immich_mobile/services/foreground_upload.service.dart';
 import 'package:mocktail/mocktail.dart';
 
 import '../fixtures/asset.stub.dart';
@@ -54,7 +54,7 @@ void main() {
 
     await Store.put(StoreKey.serverEndpoint, 'http://test-server.com');
     registerFallbackValue(LocalAssetStub.image1);
-    registerFallbackValue(const UploadCallbacks());
+    registerFallbackValue(Completer<void>());
   });
 
   setUp(() {
@@ -71,13 +71,7 @@ void main() {
     when(
       () => mockBackupRepository.markIfUnsupported(any(), any()),
     ).thenAnswer((_) async => false);
-    when(
-      () => mockForegroundUploadService.uploadSingleAsset(
-        any(),
-        any(),
-        callbacks: any(named: 'callbacks'),
-      ),
-    ).thenAnswer((_) async {});
+    when(() => mockForegroundUploadService.uploadBackgroundAsset(any(), any())).thenAnswer((_) async {});
 
     sut = BackgroundUploadService(
       mockUploadRepository,
@@ -700,13 +694,7 @@ void main() {
 
         await sut.uploadBackupCandidates('user');
 
-        verify(
-          () => mockForegroundUploadService.uploadSingleAsset(
-            asset,
-            any(),
-            callbacks: any(named: 'callbacks'),
-          ),
-        ).called(1);
+        verify(() => mockForegroundUploadService.uploadBackgroundAsset(asset, any())).called(1);
         verifyNever(() => mockAssetMediaRepository.getOriginalFilename(any()));
         verifyNever(() => mockUploadRepository.enqueueBackgroundAll(any()));
       },

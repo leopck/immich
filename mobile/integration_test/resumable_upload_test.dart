@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:immich_mobile/platform/network_api.g.dart';
 import 'package:immich_mobile/platform/resumable_upload_api.g.dart';
 import 'package:integration_test/integration_test.dart';
 
@@ -42,11 +43,17 @@ class _SessionServer {
   }
 
   Future<void> _route(HttpRequest request) async {
+    if (!request.cookies.any((cookie) => cookie.name == 'immich_access_token' && cookie.value == 'integration')) {
+      request.response.statusCode = HttpStatus.unauthorized;
+      return request.response.close();
+    }
     if (request.method == 'POST' && request.uri.path == '/api/uploads') {
       await request.drain<void>();
       creations.add({
         'assetData': request.headers.value('X-Immich-Asset-Data') ?? '',
         'reprDigest': request.headers.value('Repr-Digest') ?? '',
+        'version': request.headers.value('Upload-Draft-Interop-Version') ?? '',
+        'contentLength': request.contentLength.toString(),
         'uploadComplete': request.headers.value('Upload-Complete') ?? '',
         'uploadLength': request.headers.value('Upload-Length') ?? '',
       });
@@ -77,6 +84,13 @@ class _SessionServer {
         BytesBuilder(copy: false),
         (bytes, part) => bytes..add(part),
       );
+      if (request.headers.contentType?.mimeType != 'application/partial-upload' ||
+          request.contentLength != chunk.length ||
+          chunk.length > chunkSize ||
+          isComplete != (offset + chunk.length == 2500)) {
+        request.response.statusCode = HttpStatus.badRequest;
+        return request.response.close();
+      }
       if (conflicts < nextConflict) {
         conflicts++;
         request.response.statusCode = HttpStatus.conflict;
@@ -105,6 +119,7 @@ class _SessionServer {
     request.response.statusCode = HttpStatus.notFound;
     return request.response.close();
   }
+
   Future<void> _json(
     HttpRequest request,
     int status,
@@ -135,6 +150,7 @@ void main() {
     events = _UploadEvents();
     ResumableUploadEventApi.setUp(events);
     server = await _SessionServer.start();
+    await NetworkApi().setRequestHeaders(const {}, [server.endpoint], 'integration');
     directory = Directory.systemTemp.createTempSync();
     file = File('${directory.path}/large.mov');
     final output = file.openSync(mode: FileMode.write);
@@ -149,11 +165,12 @@ void main() {
   tearDown(() async {
     ResumableUploadEventApi.setUp(null);
     await server.close();
+    await NetworkApi().clearCookies();
     directory.deleteSync(recursive: true);
   });
 
   ResumableUploadRequest request(String id) => ResumableUploadRequest(
-    clientTaskId: id,
+    clientTaskId: '${server.server.port}-$id',
     serverEndpoint: server.endpoint,
     headers: const {},
     filePath: file.path,
@@ -165,12 +182,7 @@ void main() {
       'fileModifiedAt': DateTime.utc(2025).toIso8601String(),
       'isFavorite': 'false',
       'duration': '1250',
-      'metadata': jsonEncode([
-        {
-          'key': 'mobile-app',
-          'value': {'cloudId': 'cloud-1'},
-        },
-      ]),
+      'iCloudId': 'cloud-1',
     },
     requiresWifi: false,
   );
@@ -189,6 +201,12 @@ void main() {
     expect(server.creations.single['uploadLength'], '2500');
     expect(server.creations.single['assetData'], contains('original-file-name="large.mov"'));
     expect(server.creations.single['assetData'], contains('is-favorite=?0'));
+    expect(server.creations.single['assetData'], contains('i-cloud-id="cloud-1"'));
+    expect(server.creations.single['version'], '11');
+    expect(server.creations.single['contentLength'], '0');
+    final bytes = file.readAsBytesSync();
+    expect(server.creations.single['reprDigest'], 'sha=:${base64Encode(sha1.convert(bytes).bytes)}:');
+    expect(server.stored.toBytes(), orderedEquals(bytes));
     expect(
       events.progress.map((event) => event.offset),
       containsAll([1024, 2048, 2500]),
@@ -196,7 +214,7 @@ void main() {
     expect(events.progress.last.offset, 2500);
     expect(
       events.completions.map((event) => event.clientTaskId),
-      contains('multi-chunk'),
+      contains(result.clientTaskId),
     );
   });
 

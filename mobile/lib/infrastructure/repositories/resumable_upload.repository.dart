@@ -11,6 +11,7 @@ import 'package:immich_mobile/services/api.service.dart';
 
 class ResumableUploadRepository extends ResumableUploadEventApi {
   static final _sha1Pattern = RegExp(r'^[0-9a-f]{40}$');
+  static final _base64Sha1Pattern = RegExp(r'^[A-Za-z0-9+/]{27}=$');
 
   final ResumableUploadApi _api;
   final Map<String, Map<int, void Function(int bytes, int totalBytes)>> _progressCallbacks = {};
@@ -30,18 +31,30 @@ class ResumableUploadRepository extends ResumableUploadEventApi {
     String? checksum,
     required bool requiresWifi,
   }) async {
-    final fileChecksum = await _resolveChecksum(file, checksum);
     final serverEndpoint = Store.get(StoreKey.serverEndpoint);
     final userId = Store.tryGet(StoreKey.currentUser)?.id;
+    final fileChecksum = await _resolveChecksum(file, checksum);
     final clientTaskId = sha1
         .convert(utf8.encode(jsonEncode([serverEndpoint, userId, localId, fileChecksum])))
         .toString();
 
+    final fileSize = await file.length();
+    if (serverEndpoint != Store.tryGet(StoreKey.serverEndpoint) || userId != Store.tryGet(StoreKey.currentUser)?.id) {
+      throw StateError('The upload account changed while preparing the file');
+    }
     if (cancelToken?.isCompleted ?? false) {
       return _api.cancel(clientTaskId);
     }
 
-    final fileSize = await file.length();
+    final nativeFields = Map.of(fields);
+    final metadata = nativeFields.remove('metadata');
+    if (metadata != null) {
+      for (final item in jsonDecode(metadata) as List<dynamic>) {
+        if (item case {'key': 'mobile-app', 'value': {'iCloudId': final String id}}) {
+          nativeFields['iCloudId'] = id;
+        }
+      }
+    }
     final request = ResumableUploadRequest(
       clientTaskId: clientTaskId,
       serverEndpoint: serverEndpoint,
@@ -50,7 +63,7 @@ class ResumableUploadRepository extends ResumableUploadEventApi {
       originalFileName: originalFileName,
       fileSize: fileSize,
       checksum: fileChecksum,
-      fields: fields,
+      fields: nativeFields,
       requiresWifi: requiresWifi,
     );
     final callbackId = _registerProgress(clientTaskId, onProgress);
@@ -117,6 +130,12 @@ class ResumableUploadRepository extends ResumableUploadEventApi {
   Future<String> _resolveChecksum(File file, String? suppliedChecksum) async {
     if (suppliedChecksum != null && _sha1Pattern.hasMatch(suppliedChecksum)) {
       return suppliedChecksum;
+    }
+    if (suppliedChecksum != null && _base64Sha1Pattern.hasMatch(suppliedChecksum)) {
+      final digest = base64Decode(suppliedChecksum);
+      if (base64Encode(digest) == suppliedChecksum) {
+        return hex.encode(digest);
+      }
     }
 
     final digestSink = AccumulatorSink<Digest>();

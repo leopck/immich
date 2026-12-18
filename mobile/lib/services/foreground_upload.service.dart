@@ -239,6 +239,15 @@ class ForegroundUploadService {
     await Future.wait(workerFutures);
   }
 
+  Future<void> uploadBackgroundAsset(LocalAsset asset, Completer<void> cancelToken) async {
+    if (_shouldRequireWiFi(asset) && !(await _connectivityApi.getCapabilities()).isUnmetered) {
+      return;
+    }
+    if (!cancelToken.isCompleted) {
+      await uploadSingleAsset(asset, cancelToken, callbacks: const UploadCallbacks());
+    }
+  }
+
   Future<void> uploadSingleAsset(
     LocalAsset asset,
     Completer<void>? cancelToken, {
@@ -301,16 +310,17 @@ class ForegroundUploadService {
         // For live photos, get the motion video file
         if (entity.isLivePhoto) {
           livePhotoFile = await _storageRepository.getMotionFileForAsset(asset);
-          if (livePhotoFile == null) {
-            _logger.warning("Failed to obtain motion part of the livePhoto - ${asset.name}");
-            callbacks.onError?.call(asset.localId!, assetNotFoundOnDevice);
-          }
         }
       }
 
       if (file == null) {
         _logger.warning("Failed to obtain file from iCloud for asset ${asset.id} - ${asset.name}");
         callbacks.onError?.call(asset.localId!, t.asset_not_found_on_icloud);
+        return;
+      }
+      if (entity.isLivePhoto && livePhotoFile == null) {
+        _logger.warning("Failed to obtain motion part of the live photo - ${asset.name}");
+        callbacks.onError?.call(asset.localId!, assetNotFoundOnDevice);
         return;
       }
 
@@ -351,9 +361,19 @@ class ForegroundUploadService {
           requiresWifi: _shouldRequireWiFi(asset),
         );
 
-        if (livePhotoResult.isSuccess && livePhotoResult.remoteAssetId != null) {
-          livePhotoVideoId = livePhotoResult.remoteAssetId;
+        if (livePhotoResult.isCancelled || (cancelToken?.isCompleted ?? false)) {
+          shouldAbortUpload = true;
+          return;
         }
+        if (!livePhotoResult.isSuccess || livePhotoResult.remoteAssetId == null) {
+          final message = livePhotoResult.errorMessage ?? 'Live Photo video upload failed';
+          callbacks.onError?.call(asset.localId!, message);
+          if (message == 'Quota has been exceeded!') {
+            shouldAbortUpload = true;
+          }
+          return;
+        }
+        livePhotoVideoId = livePhotoResult.remoteAssetId;
       }
 
       if (livePhotoVideoId != null) {
