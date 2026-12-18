@@ -87,32 +87,43 @@ final class ResumableUploadFileTests: XCTestCase {
     XCTAssertFalse(original.hasSameContent(as: replacement))
   }
 
-  func testRequestFactoryPreservesAPIPathAndCreationTypes() throws {
+  func testRequestFactoryPreservesAPIPathAndBuildsRUFHHeaders() throws {
     var request = makeRequest(path: "/tmp/export.mov", size: 100)
     request.serverEndpoint = "https://example.test/custom/api/"
+    request.originalFileName = "été.mov"
     request.fields = [
       "fileCreatedAt": "2025-01-02T03:04:05.000Z",
+      "fileModifiedAt": "2025-01-02T03:04:05.000Z",
       "isFavorite": "true",
-      "duration": "1234",
-      "metadata": "[{\"key\":\"make\",\"value\":\"Apple\"}]",
+      "visibility": "timeline",
+      "iCloudId": "icloud-1",
     ]
     let (creation, body) = try ResumableUploadRequestFactory(taskRequest: request).creation()
-    let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
 
-    XCTAssertEqual(creation.url?.absoluteString, "https://example.test/custom/api/assets/upload-session")
+    XCTAssertEqual(creation.url?.absoluteString, "https://example.test/custom/api/uploads")
     XCTAssertEqual(creation.httpMethod, "POST")
+    XCTAssertEqual(body.count, 0)
     XCTAssertFalse(creation.allowsCellularAccess)
-    XCTAssertEqual(json["fileSize"] as? NSNumber, 100)
-    XCTAssertEqual(json["isFavorite"] as? Bool, true)
-    XCTAssertEqual(json["duration"] as? NSNumber, 1234)
-    XCTAssertEqual((json["metadata"] as? [[String: String]])?.first?["value"], "Apple")
+    XCTAssertEqual(creation.value(forHTTPHeaderField: "Upload-Draft-Interop-Version"), "11")
+    XCTAssertEqual(creation.value(forHTTPHeaderField: "Upload-Complete"), "?0")
+    XCTAssertEqual(creation.value(forHTTPHeaderField: "Upload-Length"), "100")
+    XCTAssertEqual(
+      creation.value(forHTTPHeaderField: "Repr-Digest"),
+      try ResumableUploadRequestFactory.sha1HexToReprDigest(String(repeating: "a", count: 40))
+    )
+    let assetData = try XCTUnwrap(creation.value(forHTTPHeaderField: "X-Immich-Asset-Data"))
+    XCTAssertTrue(assetData.contains("original-file-name=%\"%c3%a9t%c3%a9.mov\""))
+    XCTAssertTrue(assetData.contains("is-favorite=?1"))
+    XCTAssertTrue(assetData.contains("visibility=timeline"))
+    XCTAssertTrue(assetData.contains("i-cloud-id=\"icloud-1\""))
 
-    let current = try ResumableUploadRequestFactory(taskRequest: request).currentByChecksum()
-    XCTAssertEqual(current.url?.path, "/custom/api/assets/upload-session")
-    XCTAssertEqual(current.url?.query, "checksum=\(String(repeating: "a", count: 40))")
-    XCTAssertEqual(current.httpMethod, "GET")
+    let append = try ResumableUploadRequestFactory(taskRequest: request).append(sessionId: "upload-1", offset: 60, length: 40)
+    XCTAssertEqual(append.url?.path, "/custom/api/uploads/upload-1")
+    XCTAssertEqual(append.httpMethod, "PATCH")
+    XCTAssertEqual(append.value(forHTTPHeaderField: "Content-Type"), "application/partial-upload")
+    XCTAssertEqual(append.value(forHTTPHeaderField: "Upload-Offset"), "60")
+    XCTAssertEqual(append.value(forHTTPHeaderField: "Upload-Complete"), "?1")
   }
-
   func testResponseHeadersAreCaseInsensitive() {
     let response = ResumableUploadHTTPResponse(
       statusCode: 409,

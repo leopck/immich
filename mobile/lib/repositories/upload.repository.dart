@@ -82,7 +82,7 @@ class UploadRepository {
           fields: fields,
           cancelToken: cancelToken,
           onProgress: onProgress,
-          localId: localId ?? fields['deviceAssetId'] ?? originalFileName,
+          localId: localId ?? originalFileName,
           checksum: checksum,
           requiresWifi: requiresWifi,
         );

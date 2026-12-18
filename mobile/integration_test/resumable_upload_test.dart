@@ -23,7 +23,7 @@ class _SessionServer {
   _SessionServer(this.server);
 
   final HttpServer server;
-  final List<Map<String, dynamic>> creations = [];
+  final List<Map<String, String>> creations = [];
   final List<int> appendOffsets = [];
   final BytesBuilder stored = BytesBuilder(copy: false);
   int chunkSize = 1024;
@@ -42,29 +42,36 @@ class _SessionServer {
   }
 
   Future<void> _route(HttpRequest request) async {
-    if (request.method == 'POST' &&
-        request.uri.path == '/api/assets/upload-session') {
-      final body = await utf8.decoder.bind(request).join();
-      creations.add(jsonDecode(body) as Map<String, dynamic>);
-      return _json(request, HttpStatus.created, {
-        'sessionId': sessionId,
-        'chunkSize': chunkSize,
-        'offset': stored.length,
-        'status': 'active',
+    if (request.method == 'POST' && request.uri.path == '/api/uploads') {
+      await request.drain<void>();
+      creations.add({
+        'assetData': request.headers.value('X-Immich-Asset-Data') ?? '',
+        'reprDigest': request.headers.value('Repr-Digest') ?? '',
+        'uploadComplete': request.headers.value('Upload-Complete') ?? '',
+        'uploadLength': request.headers.value('Upload-Length') ?? '',
       });
+      request.response.statusCode = HttpStatus.created;
+      request.response.headers
+        ..set('Location', '/api/uploads/$sessionId')
+        ..set('Upload-Complete', '?0')
+        ..set('Upload-Limit', 'min-size=1, max-append-size=$chunkSize, max-age=259200');
+      return request.response.close();
     }
     if (request.method == 'HEAD' &&
-        request.uri.path == '/api/assets/upload-session/$sessionId') {
+        request.uri.path == '/api/uploads/$sessionId') {
       request.response.statusCode = HttpStatus.noContent;
       request.response.headers
         ..set('Upload-Offset', stored.length)
         ..set('Upload-Length', 2500)
+        ..set('Upload-Complete', stored.length == 2500 ? '?1' : '?0')
+        ..set('Upload-Limit', 'min-size=1, max-append-size=$chunkSize, max-age=259200')
         ..set('Cache-Control', 'no-store');
       return request.response.close();
     }
     if (request.method == 'PATCH' &&
-        request.uri.path == '/api/assets/upload-session/$sessionId') {
+        request.uri.path == '/api/uploads/$sessionId') {
       final offset = int.parse(request.headers.value('Upload-Offset')!);
+      final isComplete = request.headers.value('Upload-Complete') == '?1';
       appendOffsets.add(offset);
       final chunk = await request.fold<BytesBuilder>(
         BytesBuilder(copy: false),
@@ -82,11 +89,14 @@ class _SessionServer {
         return request.response.close();
       }
       stored.add(chunk.takeBytes());
-      if (stored.length < 2500) {
+      if (!isComplete || stored.length < 2500) {
         request.response.statusCode = HttpStatus.noContent;
-        request.response.headers.set('Upload-Offset', stored.length);
+        request.response.headers
+          ..set('Upload-Offset', stored.length)
+          ..set('Upload-Complete', '?0');
         return request.response.close();
       }
+      request.response.headers.set('Upload-Complete', '?1');
       return _json(request, HttpStatus.ok, {
         'id': 'integration-asset',
         'status': 'created',
@@ -95,7 +105,6 @@ class _SessionServer {
     request.response.statusCode = HttpStatus.notFound;
     return request.response.close();
   }
-
   Future<void> _json(
     HttpRequest request,
     int status,
@@ -176,8 +185,10 @@ void main() {
     expect(result.offset, 2500);
     expect(server.appendOffsets, [0, 1024, 2048]);
     expect(server.creations, hasLength(1));
-    expect(server.creations.single['duration'], 1250);
-    expect(server.creations.single['isFavorite'], false);
+    expect(server.creations.single['uploadComplete'], '?0');
+    expect(server.creations.single['uploadLength'], '2500');
+    expect(server.creations.single['assetData'], contains('original-file-name="large.mov"'));
+    expect(server.creations.single['assetData'], contains('is-favorite=?0'));
     expect(
       events.progress.map((event) => event.offset),
       containsAll([1024, 2048, 2500]),

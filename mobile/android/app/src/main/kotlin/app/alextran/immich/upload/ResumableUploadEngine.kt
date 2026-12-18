@@ -65,6 +65,9 @@ internal class ResumableUploadEngine(
           inspection.offset,
         )
         onUpdate(task.result)
+        if (inspection.isComplete) {
+          return complete(task, task.sessionId)
+        }
       } catch (_: MissingUploadSessionException) {
         requireActiveTask(clientTaskId)
         task = store.clearSession(clientTaskId)

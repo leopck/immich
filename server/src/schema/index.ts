@@ -51,7 +51,6 @@ import { AssetMetadataTable } from 'src/schema/tables/asset-metadata.table.js';
 import { AssetOcrAuditTable } from 'src/schema/tables/asset-ocr-audit.table.js';
 import { AssetOcrTable } from 'src/schema/tables/asset-ocr.table.js';
 import { AssetUploadTable } from 'src/schema/tables/asset-upload.table.js';
-import { AssetUploadSessionTable } from 'src/schema/tables/asset-upload-session.table.js';
 import { AssetTable } from 'src/schema/tables/asset.table.js';
 import { AuthChallengeTable } from 'src/schema/tables/auth-challenge.table.js';
 import { ClusterGroupRequestTable } from 'src/schema/tables/cluster-group-request.table.js';
@@ -128,7 +127,6 @@ export class ImmichDatabase {
     AssetOcrAuditTable,
     AssetTable,
     AuthChallengeTable,
-    AssetUploadSessionTable,
     AssetFileTable,
     AssetExifTable,
     ClusterGroupTable,
@@ -250,7 +248,6 @@ export interface DB {
   asset_video: AssetVideoTable;
   asset_keyframe: AssetKeyframeTable;
   ocr_search: OcrSearchTable;
-  asset_upload_session: AssetUploadSessionTable;
 
   face_search: FaceSearchTable;
 

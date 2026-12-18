@@ -4,65 +4,61 @@ sidebar_position: 4
 
 # Resumable uploads
 
-This fork adds resumable asset uploads for Android and iOS. It is designed for
-large transfers on unstable networks and reverse proxies with small request
-limits, including Cloudflare Free Tunnel.
+This fork adds Android and iOS mobile clients for upstream Immich's IETF RUFH
+resumable upload API (`/uploads`). It is designed for large transfers on
+unstable networks and reverse proxies with small request limits, including
+Cloudflare Free Tunnel.
 
-The existing multipart upload API remains available for older clients and as
-fallback when the server lacks session support. Foreground uploads and Android
-background uploads try the resumable API for every file size.
+The existing multipart upload API (`/assets`) remains available for older
+servers and as fallback when `/uploads` returns 404.
 
 ## Protocol
 
-The client calculates SHA-1 for the whole file before uploading. It then creates
-one session with `POST /assets/upload-session`. The session stores the filename,
-creation metadata, total size, checksum, and current offset in PostgreSQL.
+The client calculates SHA-1 for the whole file before uploading and targets
+upstream Immich's `/uploads` endpoints (`AssetUploadController`):
 
 ```text
-POST session -> session ID + offset + chunk size
-HEAD session -> authoritative Upload-Offset
-PATCH bytes  -> committed offset advances
-HEAD/PATCH   -> retry or reconcile after an interruption
-DELETE       -> cancel and discard an incomplete upload
+POST /uploads     -> Location: /api/uploads/<id>, Upload-Limit (0-byte start)
+HEAD /uploads/:id -> authoritative Upload-Offset, Upload-Length, Upload-Complete
+PATCH /uploads/:id -> append chunk (application/partial-upload) with Upload-Offset & Upload-Complete
+DELETE /uploads/:id -> cancel and discard an incomplete upload
 ```
 
-The default chunk size is 50 MiB. Each `PATCH` uses
-`application/offset+octet-stream` and supplies an exact `Upload-Offset`.
-Every request body stays below Cloudflare Free's 100 MB request limit.
-Cloudflare evaluates these requests independently; it does not impose a 100 MB
-limit on the complete asset.
+Each `POST /uploads` sends `Upload-Draft-Interop-Version: 11`,
+`Upload-Complete: ?0`, `Upload-Length`, RFC 9651 `Repr-Digest: sha=:<base64>:`,
+and RFC 9651 `X-Immich-Asset-Data`.
 
-The final append validates both the declared size and the full-file SHA-1.
-The validated file then enters the normal `AssetMediaService.uploadAsset`
-pipeline. This preserves duplicate detection, quotas, metadata, Live Photos,
-shared links, and asset-processing jobs.
+The client caps each `PATCH` body at 50 MiB (or the server's advertised
+`max-append-size` in `Upload-Limit`, whichever is smaller) so every request
+stays safely below Cloudflare Free's 100 MB request limit. Each `PATCH` uses
+`Content-Type: application/partial-upload`, an exact `Upload-Offset`, and
+`Upload-Complete: ?0` until the final chunk sets `Upload-Complete: ?1`.
+
+On the final chunk, upstream `AssetUploadService` validates total size and
+full-file SHA-1, finalizes the asset, and returns `{ id, status }`.
 
 Example for a 150 MiB file:
 
 ```text
-PATCH offset=0          body=50 MiB -> Upload-Offset: 52428800
-PATCH offset=52428800   body=50 MiB -> Upload-Offset: 104857600
-PATCH offset=104857600  body=50 MiB -> completed asset ID
+POST  /uploads      (0 bytes, Upload-Complete: ?0, Upload-Length: 157286400) -> 201 Location: /api/uploads/<id>
+PATCH /uploads/<id> offset=0         body=50 MiB Upload-Complete: ?0 -> 204 Upload-Offset: 52428800
+PATCH /uploads/<id> offset=52428800  body=50 MiB Upload-Complete: ?0 -> 204 Upload-Offset: 104857600
+PATCH /uploads/<id> offset=104857600 body=50 MiB Upload-Complete: ?1 -> 200 { id, status }
 ```
 
 ## Concurrency and failure handling
 
-An upload has one authoritative session in PostgreSQL. Its advisory lock
-serializes appends across API workers. The file opens at the expected position,
-so the server never loads the asset or an entire chunk into JSON memory.
+An upload has one authoritative `asset_upload` row in PostgreSQL, serialized by
+upstream's lock repository across API workers.
 
-A wrong offset returns HTTP 409 and the current offset. Clients query the server
-before retrying. The client never treats locally observed progress as proof
-that the server committed a chunk.
+A wrong offset returns HTTP 409 with the authoritative `Upload-Offset`. Clients
+reconcile via `HEAD /uploads/:id` before retrying and never treat locally
+observed progress as proof that the server committed a chunk.
 
-A timeout after a successful append but before the client receives its response
-is therefore safe. The next request reconciles first instead of appending
-duplicate bytes.
-
-Completed sessions retain their asset ID until expiry. A mobile app can recover
-its result when it was terminated between server completion and local database
-synchronization. Abandoned incomplete sessions expire after 72 hours by default.
-Cleanup removes only their temporary data; it never removes completed assets.
+A timeout after a successful append is safe: the next attempt runs
+`HEAD /uploads/:id` and resumes from the committed offset (or completes
+immediately when `Upload-Complete: ?1`). Abandoned incomplete uploads are
+removed by upstream's cleanup job after `upload.maxAge` (72 hours by default).
 
 ## Mobile paths
 
@@ -81,15 +77,16 @@ progress or error logs.
 
 ## Server configuration
 
-The existing environment configuration controls these values:
+Upstream Immich controls upload limits through the standard `upload` config
+section (in admin config / `immich.json` / `IMMICH_CONFIG_UPLOAD_*`):
 
-| Variable | Default | Purpose |
+| Setting | Default | Purpose |
 | --- | --- | --- |
-| `IMMICH_UPLOAD_CHUNK_SIZE_BYTES` | `52428800` | Advertised maximum append size |
-| `IMMICH_UPLOAD_SESSION_TTL_HOURS` | `72` | Time before abandoned sessions expire |
+| `upload.maxAppendSize` | `null` (client caps at 50 MiB) | Maximum bytes per `PATCH` append request |
+| `upload.maxAge` | `259200` (72 h) | Time before abandoned incomplete uploads expire |
 
-Use a chunk size that leaves room for HTTP headers and other request framing.
-Do not set a Cloudflare Free deployment to exactly 100 MiB.
+Do not set `upload.maxAppendSize` above the smallest proxy request limit in your
+path. Keep a margin for HTTP headers and request framing on Cloudflare Free.
 
 ## Limits
 

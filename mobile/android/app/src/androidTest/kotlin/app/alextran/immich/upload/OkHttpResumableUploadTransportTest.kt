@@ -5,9 +5,6 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.long
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -27,15 +24,22 @@ class OkHttpResumableUploadTransportTest {
     try {
       server.enqueue(
         MockResponse()
-          .setResponseCode(200)
-          .setHeader("Content-Type", "application/json")
-          .setBody("{\"sessionId\":\"session\",\"chunkSize\":3,\"offset\":0,\"status\":\"active\"}")
+          .setResponseCode(201)
+          .setHeader("Location", "/api/uploads/session")
+          .setHeader("Upload-Complete", "?0")
+          .setHeader("Upload-Limit", "min-size=1, max-append-size=3, max-age=259200")
       )
-      server.enqueue(MockResponse().setResponseCode(204).setHeader("Upload-Offset", "3"))
+      server.enqueue(
+        MockResponse()
+          .setResponseCode(204)
+          .setHeader("Upload-Offset", "3")
+          .setHeader("Upload-Complete", "?0")
+      )
       server.enqueue(
         MockResponse()
           .setResponseCode(200)
           .setHeader("Content-Type", "application/json")
+          .setHeader("Upload-Complete", "?1")
           .setBody("{\"id\":\"asset\",\"status\":\"created\"}")
       )
       val file = File.createTempFile("http", ".jpg", uploadTestContext().cacheDir).apply {
@@ -54,32 +58,39 @@ class OkHttpResumableUploadTransportTest {
       assertEquals(NativeUploadState.COMPLETED, result.state)
       assertEquals("asset", result.assetId)
       val create = server.takeRequest(5, TimeUnit.SECONDS)!!
-      val createBody = create.body.readUtf8()
       assertEquals("POST", create.method)
-      assertEquals("/api/assets/upload-session", create.path)
+      assertEquals("/api/uploads", create.path)
+      assertEquals("11", create.getHeader("Upload-Draft-Interop-Version"))
+      assertEquals("?0", create.getHeader("Upload-Complete"))
+      assertEquals("6", create.getHeader("Upload-Length"))
+      assertEquals(sha1HexToReprDigest("a".repeat(40)), create.getHeader("Repr-Digest"))
       assertEquals("test-token", create.getHeader("Authorization"))
       assertEquals("custom-value", create.getHeader("X-Custom"))
-      val createJson = kotlinx.serialization.json.Json.parseToJsonElement(createBody).jsonObject
-      assertEquals(file.name, createJson.getValue("filename").jsonPrimitive.content)
-      assertTrue(createJson.getValue("isFavorite").jsonPrimitive.content == "true")
-      assertEquals(123L, createJson.getValue("duration").jsonPrimitive.long)
-      assertTrue(!createJson.containsKey("deviceAssetId"))
-      assertTrue(!createJson.containsKey("deviceId"))
+      val assetData = create.getHeader("X-Immich-Asset-Data")!!
+      assertTrue(assetData.contains("original-file-name=\"${file.name}\""))
+      assertTrue(assetData.contains("is-favorite=?1"))
+      assertTrue(!assetData.contains("deviceAssetId"))
+      assertTrue(!assetData.contains("deviceId"))
+      assertEquals(0L, create.bodySize)
 
       val first = server.takeRequest(5, TimeUnit.SECONDS)!!
       val second = server.takeRequest(5, TimeUnit.SECONDS)!!
       assertEquals("PATCH", first.method)
-      assertEquals("application/offset+octet-stream", first.getHeader("Content-Type"))
+      assertEquals("application/partial-upload", first.getHeader("Content-Type"))
+      assertEquals("11", first.getHeader("Upload-Draft-Interop-Version"))
       assertEquals("0", first.getHeader("Upload-Offset"))
+      assertEquals("6", first.getHeader("Upload-Length"))
+      assertEquals("?0", first.getHeader("Upload-Complete"))
       assertEquals("3", first.getHeader("Content-Length"))
       assertEquals("test-token", first.getHeader("Authorization"))
       assertEquals("custom-value", first.getHeader("X-Custom"))
       assertEquals("3", second.getHeader("Upload-Offset"))
+      assertEquals("?1", second.getHeader("Upload-Complete"))
       assertEquals("3", second.getHeader("Content-Length"))
       assertEquals("010203", first.body.readByteString().hex())
       assertEquals("040506", second.body.readByteString().hex())
-      assertEquals("/api/assets/upload-session/session", first.path)
-      assertEquals("/api/assets/upload-session/session", second.path)
+      assertEquals("/api/uploads/session", first.path)
+      assertEquals("/api/uploads/session", second.path)
     } finally {
       server.shutdown()
     }
@@ -115,8 +126,9 @@ class OkHttpResumableUploadTransportTest {
         inspectServer.enqueue(
           MockResponse()
             .setResponseCode(201)
-            .setHeader("Content-Type", "application/json")
-            .setBody("{\"sessionId\":\"new-session\",\"chunkSize\":2,\"offset\":0,\"status\":\"active\"}")
+            .setHeader("Location", "/api/uploads/new-session")
+            .setHeader("Upload-Complete", "?0")
+            .setHeader("Upload-Limit", "min-size=1, max-append-size=2, max-age=259200")
         )
         inspectServer.enqueue(MockResponse().setResponseCode(204).setHeader("Upload-Offset", "2"))
         inspectServer.enqueue(
@@ -150,7 +162,7 @@ class OkHttpResumableUploadTransportTest {
         assertEquals("HEAD", inspection.method)
         assertEquals("POST", creation.method)
         assertEquals(listOf("0", "2"), listOf(first.getHeader("Upload-Offset"), second.getHeader("Upload-Offset")))
-        assertEquals("/api/assets/upload-session/new-session", first.path)
+        assertEquals("/api/uploads/new-session", first.path)
         assertEquals("0102", first.body.readByteString().hex())
         assertEquals("03", second.body.readByteString().hex())
       } finally {

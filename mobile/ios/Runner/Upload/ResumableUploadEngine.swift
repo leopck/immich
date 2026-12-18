@@ -304,8 +304,6 @@ final class ResumableUploadEngine: NSObject {
     } else if record.needsReconciliation {
       if record.sessionId != nil {
         inspect(id)
-      } else if record.hasCreatedSession {
-        lookupCurrent(id)
       } else {
         createOrRecover(id)
       }
@@ -327,19 +325,6 @@ final class ResumableUploadEngine: NSObject {
       finish(id, state: .failed, errorMessage: error.localizedDescription)
     }
   }
-
-  private func lookupCurrent(_ id: String) {
-    guard let record = records[id] else { return }
-    do {
-      let request = try ResumableUploadRequestFactory(taskRequest: record.request).currentByChecksum()
-      perform(request) { [weak self] result in
-        self?.handleCurrent(id, result: result)
-      }
-    } catch {
-      finish(id, state: .failed, errorMessage: error.localizedDescription)
-    }
-  }
-
   private func inspect(_ id: String) {
     guard let record = records[id], let sessionId = record.sessionId else {
       createOrRecover(id)
@@ -382,68 +367,42 @@ final class ResumableUploadEngine: NSObject {
       finish(id, state: .unsupported, errorMessage: "The server does not support resumable uploads")
       return
     }
-    handleSessionResponse(id, response: response)
-  }
-
-  private func handleCurrent(
-    _ id: String,
-    result: Result<ResumableUploadHTTPResponse, Error>
-  ) {
-    guard let response = controlResponse(id, result: result) else { return }
-    if response.statusCode == 404 {
-      guard var record = currentRunningRecord(id) else { return }
-      record.hasCreatedSession = false
-      record.needsReconciliation = false
-      guard save(record) else { return }
-      createOrRecover(id)
-      return
-    }
-    handleSessionResponse(id, response: response)
-  }
-
-  private func handleSessionResponse(_ id: String, response: ResumableUploadHTTPResponse) {
     guard var record = currentRunningRecord(id) else { return }
     guard response.isSuccess else {
       handleHTTPFailure(id, response: response)
       return
     }
-    do {
-      let session = try JSONDecoder().decode(ResumableUploadSessionResponse.self, from: response.body)
-      if let assetId = session.assetId, !assetId.isEmpty, session.status == "completed" || session.status == "duplicate" {
-        record.offset = record.request.fileSize
-        guard save(record) else { return }
-        finish(id, state: .completed, assetId: assetId)
+    if response.statusCode == 201 {
+      guard let uploadId = ResumableUploadRequestFactory.extractUploadId(fromLocation: response.header("Location")) else {
+        finish(id, state: .failed, errorMessage: "The server returned an invalid upload Location header")
         return
       }
-      guard
-        session.status == "active",
-        let sessionId = session.sessionId,
-        !sessionId.isEmpty,
-        let offset = session.offset,
-        offset >= 0,
-        offset <= record.request.fileSize,
-        let chunkSize = session.chunkSize,
-        chunkSize > 0,
-        chunkSize <= 90 * 1024 * 1024
-      else {
-        finish(id, state: .failed, errorMessage: "The server returned an invalid upload session")
-        return
-      }
-      guard offset < record.request.fileSize else {
-        finish(id, state: .paused, errorMessage: "The server has all bytes but has not completed the asset")
-        return
-      }
-      record.sessionId = sessionId
+      let chunkSize = ResumableUploadRequestFactory.resolveChunkSize(
+        uploadLimitHeader: response.header("Upload-Limit"),
+        fallback: record.chunkSize
+      )
+      record.sessionId = uploadId
       record.chunkSize = chunkSize
-      record.offset = offset
+      record.offset = 0
       record.hasCreatedSession = true
       record.needsReconciliation = false
       record.taskIdentifier = nil
       guard save(record) else { return }
       emitProgress(record.result)
       scheduleChunk(id)
+      return
+    }
+    do {
+      let final = try JSONDecoder().decode(ResumableUploadFinalResponse.self, from: response.body)
+      guard !final.id.isEmpty, final.status == "created" || final.status == "duplicate" else {
+        finish(id, state: .failed, errorMessage: "The server returned an invalid upload completion response")
+        return
+      }
+      record.offset = record.request.fileSize
+      guard save(record) else { return }
+      finish(id, state: .completed, assetId: final.id)
     } catch {
-      finish(id, state: .paused, errorMessage: "Invalid upload session response: \(error.localizedDescription)")
+      finish(id, state: .paused, errorMessage: "Invalid upload response: \(error.localizedDescription)")
     }
   }
 
@@ -473,12 +432,18 @@ final class ResumableUploadEngine: NSObject {
       finish(id, state: .failed, errorMessage: "The server upload length no longer matches the local file")
       return
     }
+    record.chunkSize = ResumableUploadRequestFactory.resolveChunkSize(
+      uploadLimitHeader: response.header("Upload-Limit"),
+      fallback: record.chunkSize
+    )
     record.offset = offset
     record.needsReconciliation = false
     record.taskIdentifier = nil
     guard save(record) else { return }
     emitProgress(record.result)
-    if offset == record.request.fileSize {
+    if response.isUploadComplete, let sessionId = record.sessionId {
+      finish(id, state: .completed, assetId: sessionId)
+    } else if offset == record.request.fileSize {
       createOrRecover(id)
     } else {
       scheduleChunk(id)
@@ -488,13 +453,13 @@ final class ResumableUploadEngine: NSObject {
   private func recoverMissingSession(_ id: String) {
     guard var record = currentRunningRecord(id) else { return }
     record.sessionId = nil
-    record.hasCreatedSession = true
+    record.offset = 0
+    record.hasCreatedSession = false
     record.needsReconciliation = false
     guard save(record) else { return }
     emitProgress(record.result)
-    lookupCurrent(id)
+    createOrRecover(id)
   }
-
   private func scheduleChunk(_ id: String) {
     guard var record = currentRunningRecord(id), let sessionId = record.sessionId else { return }
     let length = min(record.chunkSize, record.request.fileSize - record.offset)

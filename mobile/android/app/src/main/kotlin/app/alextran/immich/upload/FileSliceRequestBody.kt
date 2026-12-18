@@ -22,7 +22,7 @@ internal class FileSliceRequestBody(
     require(length <= file.length() - offset)
   }
 
-  override fun contentType() = "application/offset+octet-stream".toMediaType()
+  override fun contentType() = "application/partial-upload".toMediaType()
 
   override fun contentLength() = length
 

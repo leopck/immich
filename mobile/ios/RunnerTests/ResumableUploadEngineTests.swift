@@ -91,7 +91,7 @@ final class ResumableUploadEngineTests: XCTestCase {
       switch request.httpMethod {
       case "HEAD":
         headCount += 1
-        XCTAssertEqual(request.url?.path, "/api/assets/upload-session/persisted-session")
+        XCTAssertEqual(request.url?.path, "/api/uploads/persisted-session")
         return .success(ResumableUploadHTTPResponse(
           statusCode: 204,
           headers: ["Upload-Offset": "5", "Upload-Length": "8"]
@@ -218,7 +218,7 @@ final class ResumableUploadEngineTests: XCTestCase {
     XCTAssertEqual(headCount, 1)
   }
 
-  func testMissingSessionRecoversByChecksumBeforeAppending() throws {
+  func testMissingSessionRecreatesUploadBeforeAppending() throws {
     let source = try makeFile(name: "asset.mov", data: Data("abcdefgh".utf8))
     let store = try makeStore()
     var record = ResumableUploadTaskRecord(request: makeRequest(path: source.path, size: 8))
@@ -232,17 +232,26 @@ final class ResumableUploadEngineTests: XCTestCase {
       switch request.httpMethod {
       case "HEAD":
         return .success(ResumableUploadHTTPResponse(statusCode: 404))
-      case "GET":
-        XCTAssertEqual(request.url?.query, "checksum=\(String(repeating: "a", count: 40))")
-        return .success(self.sessionResponse(sessionId: "current-session", offset: 4, chunkSize: 4))
+      case "POST":
+        XCTAssertEqual(request.url?.path, "/api/uploads")
+        return .success(self.sessionResponse(sessionId: "current-session", offset: 0, chunkSize: 4))
       default:
         XCTFail("Unexpected control method \(request.httpMethod ?? "nil")")
         return .failure(URLError(.badURL))
       }
     }
+    var receivedOffsets: [String] = []
     ResumableUploadURLProtocol.handler = { request, body in
-      XCTAssertEqual(request.url?.path, "/api/assets/upload-session/current-session")
-      XCTAssertEqual(request.value(forHTTPHeaderField: "Upload-Offset"), "4")
+      XCTAssertEqual(request.url?.path, "/api/uploads/current-session")
+      let offset = request.value(forHTTPHeaderField: "Upload-Offset")!
+      receivedOffsets.append(offset)
+      if offset == "0" {
+        XCTAssertEqual(body, Data("abcd".utf8))
+        return .success(ResumableUploadURLProtocol.Payload(
+          statusCode: 204,
+          headers: ["Upload-Offset": "4"]
+        ))
+      }
       XCTAssertEqual(body, Data("efgh".utf8))
       return .success(ResumableUploadURLProtocol.Payload(
         statusCode: 200,
@@ -250,7 +259,7 @@ final class ResumableUploadEngineTests: XCTestCase {
       ))
     }
     let engine = makeEngine(store: store, control: control)
-    let completed = expectation(description: "session found by checksum")
+    let completed = expectation(description: "recreated upload completed")
     engine.upload(makeRequest(path: source.path, size: 8)) { result in
       XCTAssertEqual(result.state, .completed)
       XCTAssertEqual(result.assetId, "found-asset")
@@ -258,6 +267,7 @@ final class ResumableUploadEngineTests: XCTestCase {
     }
 
     wait(for: [completed], timeout: 5)
+    XCTAssertEqual(receivedOffsets, ["0", "4"])
     XCTAssertEqual(try store.load(clientTaskId: "task")?.sessionId, "current-session")
   }
 
@@ -347,7 +357,7 @@ final class ResumableUploadEngineTests: XCTestCase {
     let store = try makeStore()
     let staleSession = URLSession(configuration: .ephemeral)
     let staleTask = staleSession.uploadTask(
-      with: URLRequest(url: URL(string: "https://example.test/api/assets/upload-session/session")!),
+      with: URLRequest(url: URL(string: "https://example.test/api/uploads/session")!),
       fromFile: source
     )
     staleTask.taskDescription = "task"
@@ -667,9 +677,14 @@ final class ResumableUploadEngineTests: XCTestCase {
     offset: Int64,
     chunkSize: Int64
   ) -> ResumableUploadHTTPResponse {
-    ResumableUploadHTTPResponse(
+    _ = offset
+    return ResumableUploadHTTPResponse(
       statusCode: 201,
-      body: Data("{\"sessionId\":\"\(sessionId)\",\"chunkSize\":\(chunkSize),\"offset\":\(offset),\"status\":\"active\"}".utf8)
+      headers: [
+        "Location": "/api/uploads/\(sessionId)",
+        "Upload-Complete": "?0",
+        "Upload-Limit": "min-size=1, max-append-size=\(chunkSize), max-age=259200",
+      ]
     )
   }
 }

@@ -29,7 +29,7 @@ class FileSliceRequestBodyTest {
     body.writeTo(second)
 
     assertEquals(length, body.contentLength())
-    assertEquals("application/offset+octet-stream", body.contentType().toString())
+    assertEquals("application/partial-upload", body.contentType().toString())
     assertFalse(body.isOneShot())
     assertTrue(UPLOAD_STREAM_BUFFER_SIZE <= 64 * 1024)
     assertArrayEquals(bytes.copyOfRange(offset.toInt(), (offset + length).toInt()), first.readByteArray())

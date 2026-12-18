@@ -4,19 +4,20 @@ sidebar_position: 101
 
 # Cloudflare-safe mobile uploads
 
-This fork provides resumable Android and iOS uploads through Cloudflare Free
-Tunnel. It prevents large assets from being sent in one HTTP request.
+This fork adds Android and iOS mobile clients for upstream Immich's `/uploads`
+resumable upload API (merged in PR #22385). It prevents large assets from being
+sent in one HTTP request through Cloudflare Free Tunnel.
 
-The server and mobile apps must come from the same version of this fork. Stock
-Immich releases do not contain the required session API or native upload engines.
+The server uses upstream Immich's `/uploads` API with no custom upload-session
+endpoints or extra database migrations.
 
-Back up your database and media before changing server images. Do not switch back
-and forth while uploads are active. See [Backup and Restore](/administration/backup-and-restore).
+Back up your database and media before upgrading server images. See
+[Backup and Restore](/administration/backup-and-restore).
 
 ## Server
 
-Clone the fork and check out the resumable-upload branch. Build the image from
-the repository root:
+Run an Immich server built from `main` (v4.0.0-rc.0 / PR #22385 or newer) or
+from this branch:
 
 ```bash
 git clone https://github.com/leopck/immich.git
@@ -25,8 +26,8 @@ git switch feat/cloudflare-resumable-uploads
 docker build -f server/Dockerfile -t leopck/immich-server:resumable .
 ```
 
-Use this image for every service that runs the Immich server code. For example,
-change the `immich-server` service in your Compose file:
+Use this image for `immich-server` in your Compose file if you also want this
+branch's Intel GPU video-thumbnail optimization:
 
 ```yaml
 services:
@@ -34,24 +35,11 @@ services:
     image: leopck/immich-server:resumable
 ```
 
-If your deployment runs a separate `immich-microservices` image from this fork,
-build and use the same image for that service too. Shared PostgreSQL state and
-advisory locks coordinate multiple workers.
-
-Optional settings for both services are:
-
-```yaml
-    environment:
-      IMMICH_UPLOAD_CHUNK_SIZE_BYTES: 52428800
-      IMMICH_UPLOAD_SESSION_TTL_HOURS: 72
-```
-
-The defaults are 50 MiB per request and 72 hours before abandoned sessions
-expire. Do not raise the chunk size above the smallest proxy request limit in
-your path. Keep a margin for request headers and other framing.
-
-Recreate the changed containers. Inspect the startup logs and confirm that the
-new session migration completes before connecting the mobile apps.
+Optional upload limits can be configured via upstream's standard `upload`
+settings (for example `IMMICH_CONFIG_UPLOAD_MAX_APPEND_SIZE=52428800` and
+`IMMICH_CONFIG_UPLOAD_MAX_AGE=259200`). Even when unset, the mobile clients cap
+each chunk at 50 MiB to stay safely under Cloudflare Free's 100 MB request
+limit.
 
 ## Cloudflare
 
@@ -59,14 +47,12 @@ Use the same Cloudflare Tunnel public hostname. No additional hostname,
 inbound origin port, VPN, or request-buffering exception is required for the
 upload protocol.
 
-Forward traffic to the custom server as usual. Cloudflare must allow the API's
-`POST`, `HEAD`, `PATCH`, and `DELETE` requests to reach the origin. The client
-sends chunks sequentially. A complete asset no longer has to fit within one
-100 MB request.
+Cloudflare must allow `POST`, `HEAD`, `PATCH`, and `DELETE` requests to
+`/api/uploads` to reach the origin. The client sends chunks sequentially, so a
+complete asset no longer has to fit within one 100 MB request.
 
-The apps fall back to the original upload endpoint when the server does not
-provide the session API. Other clients, including web and CLI, continue using
-the original endpoint.
+The apps fall back to `/api/assets` when an older server returns 404 for
+`/api/uploads`. Other clients continue using their existing endpoints.
 
 ## Android
 

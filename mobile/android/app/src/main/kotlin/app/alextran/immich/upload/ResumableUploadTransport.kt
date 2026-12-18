@@ -1,17 +1,13 @@
 package app.alextran.immich.upload
 
 import java.io.File
+import java.util.Base64
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.long
-import kotlinx.serialization.json.longOrNull
-import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -21,15 +17,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 
 internal const val DEFAULT_UPLOAD_CHUNK_SIZE = 50L * 1024 * 1024
-private val PROTOCOL_CREATE_FIELDS = setOf(
-  "fileCreatedAt",
-  "fileModifiedAt",
-  "isFavorite",
-  "duration",
-  "visibility",
-  "livePhotoVideoId",
-  "metadata",
-)
+internal const val RUFH_INTEROP_VERSION = "11"
+private val MAX_APPEND_SIZE_REGEX = Regex("""(?:^|,\s*)max-append-size=(\d+)""")
+private val VISIBILITY_TOKEN_REGEX = Regex("""^[A-Za-z][A-Za-z0-9_-]*$""")
 
 internal enum class UploadHttpOperation {
   CREATE,
@@ -45,10 +35,9 @@ internal class UploadHttpException(
 ) : UploadFailure("${operation.name.lowercase()} upload request failed with HTTP $statusCode")
 
 internal class UnsupportedUploadException :
-  UploadFailure("The server does not support resumable upload sessions")
+  UploadFailure("The server does not support resumable uploads")
 internal class MissingUploadSessionException :
-  UploadFailure("The server no longer has the persisted upload session")
-
+  UploadFailure("The server no longer has the persisted upload resource")
 
 internal data class UploadSession(
   val sessionId: String?,
@@ -62,6 +51,7 @@ internal data class UploadInspection(
   val offset: Long,
   val totalBytes: Long,
   val chunkSize: Long,
+  val isComplete: Boolean = false,
 )
 
 internal sealed interface AppendResponse {
@@ -83,27 +73,45 @@ internal class OkHttpResumableUploadTransport(
   private val activeCalls = ConcurrentHashMap<String, MutableSet<Call>>()
 
   override fun createOrRecover(task: PersistedUploadTask): UploadSession {
-    val body = buildJsonObject {
-      put("filename", task.request.originalFileName)
-      put("fileSize", task.request.fileSize)
-      put("checksum", task.request.checksum)
-      task.request.fields.forEach { (key, value) ->
-        if (key !in PROTOCOL_CREATE_FIELDS) return@forEach
-        when (key) {
-          "isFavorite" -> put(key, value.toBooleanStrict())
-          "duration" -> put(key, value.toLong())
-          "metadata" -> put(key, metadata(value))
-          else -> put(key, value)
-        }
-      }
-    }.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-    val request = requestBuilder(task, task.request.serverEndpoint.sessionUrl())
+    val body = ByteArray(0).toRequestBody("application/octet-stream".toMediaType())
+    val request = requestBuilder(task, task.request.serverEndpoint.uploadUrl())
+      .header("Upload-Draft-Interop-Version", RUFH_INTEROP_VERSION)
+      .header("Upload-Complete", "?0")
+      .header("Upload-Length", task.request.fileSize.toString())
+      .header("Repr-Digest", sha1HexToReprDigest(task.request.checksum))
+      .header("X-Immich-Asset-Data", encodeAssetDataHeader(task.request))
       .post(body)
       .build()
     return execute(task.request.clientTaskId, request) { response ->
       when {
-        response.isSuccessful -> parseSession(response)
         response.code == 404 -> throw UnsupportedUploadException()
+        response.code == 201 -> {
+          val location = response.header("Location")?.trim().orEmpty()
+          val uploadId = extractUploadId(location)
+            ?: throw UploadFailure("The upload creation response did not include a valid Location header")
+          val chunkSize = resolveChunkSize(response.header("Upload-Limit"), task.chunkSize)
+          UploadSession(
+            sessionId = uploadId,
+            chunkSize = chunkSize,
+            offset = 0L,
+            status = "active",
+            assetId = null,
+          )
+        }
+        response.isSuccessful -> {
+          val payload = json.parseToJsonElement(response.body.string()).jsonObject
+          val id = payload["id"]?.jsonPrimitive?.contentOrNull
+            ?: throw UploadFailure("The upload response did not include an asset identifier")
+          val status = payload["status"]?.jsonPrimitive?.contentOrNull ?: "created"
+          val chunkSize = resolveChunkSize(response.header("Upload-Limit"), task.chunkSize)
+          UploadSession(
+            sessionId = id,
+            chunkSize = chunkSize,
+            offset = task.request.fileSize,
+            status = if (status == "duplicate") "duplicate" else "completed",
+            assetId = id,
+          )
+        }
         else -> throw UploadHttpException(UploadHttpOperation.CREATE, response.code)
       }
     }
@@ -111,7 +119,8 @@ internal class OkHttpResumableUploadTransport(
 
   override fun inspect(task: PersistedUploadTask): UploadInspection {
     val sessionId = requireNotNull(task.sessionId)
-    val request = requestBuilder(task, task.request.serverEndpoint.sessionUrl(sessionId))
+    val request = requestBuilder(task, task.request.serverEndpoint.uploadUrl(sessionId))
+      .header("Upload-Draft-Interop-Version", RUFH_INTEROP_VERSION)
       .head()
       .build()
     return execute(task.request.clientTaskId, request) { response ->
@@ -119,25 +128,27 @@ internal class OkHttpResumableUploadTransport(
       if (!response.isSuccessful) throw UploadHttpException(UploadHttpOperation.INSPECT, response.code)
       val offset = response.uploadOffset()
       val totalBytes = response.header("Upload-Length")?.toLongOrNull()
-        ?: throw UploadFailure("The upload session did not report its length")
-      val chunkSize = response.header("Upload-Limit")
-        ?.substringAfter("max-append-size=", "")
-        ?.toLongOrNull()
-        ?: task.chunkSize.takeIf { it > 0 }
-        ?: DEFAULT_UPLOAD_CHUNK_SIZE
-      UploadInspection(offset, totalBytes, chunkSize)
+        ?: throw UploadFailure("The upload resource did not report its length")
+      val chunkSize = resolveChunkSize(response.header("Upload-Limit"), task.chunkSize)
+      val isComplete = response.header("Upload-Complete")?.substringBefore(';')?.trim() == "?1"
+      UploadInspection(offset, totalBytes, chunkSize, isComplete)
     }
   }
 
   override fun append(task: PersistedUploadTask, offset: Long, length: Long): AppendResponse {
     val sessionId = requireNotNull(task.sessionId)
+    val isFinal = offset + length == task.request.fileSize
     val body = FileSliceRequestBody(File(task.request.filePath), offset, length)
-    val request = requestBuilder(task, task.request.serverEndpoint.sessionUrl(sessionId))
+    val request = requestBuilder(task, task.request.serverEndpoint.uploadUrl(sessionId))
+      .header("Upload-Draft-Interop-Version", RUFH_INTEROP_VERSION)
       .header("Upload-Offset", offset.toString())
+      .header("Upload-Length", task.request.fileSize.toString())
+      .header("Upload-Complete", if (isFinal) "?1" else "?0")
       .patch(body)
       .build()
     return execute(task.request.clientTaskId, request) { response ->
       when {
+        response.code == 404 || response.code == 410 -> throw MissingUploadSessionException()
         response.code == 409 -> AppendResponse.Conflict(response.uploadOffset())
         response.code == 204 -> AppendResponse.Accepted(response.uploadOffset())
         response.isSuccessful -> {
@@ -166,24 +177,6 @@ internal class OkHttpResumableUploadTransport(
     return builder
   }
 
-  private fun metadata(value: String): JsonElement {
-    val parsed = json.parseToJsonElement(value)
-    require(parsed is JsonArray) { "Upload metadata must be a JSON array" }
-    return parsed
-  }
-
-  private fun parseSession(response: Response): UploadSession {
-    val body = json.parseToJsonElement(response.body.string()).jsonObject
-    return UploadSession(
-      sessionId = body["sessionId"]?.jsonPrimitive?.contentOrNull,
-      chunkSize = body["chunkSize"]?.jsonPrimitive?.longOrNull ?: DEFAULT_UPLOAD_CHUNK_SIZE,
-      offset = body["offset"]?.jsonPrimitive?.long ?: 0,
-      status = body["status"]?.jsonPrimitive?.contentOrNull
-        ?: throw UploadFailure("The upload session did not report its status"),
-      assetId = body["assetId"]?.jsonPrimitive?.contentOrNull,
-    )
-  }
-
   private fun <T> execute(clientTaskId: String, request: Request, handler: (Response) -> T): T {
     val call = client.newCall(request)
     val calls = activeCalls.computeIfAbsent(clientTaskId) { ConcurrentHashMap.newKeySet() }
@@ -197,11 +190,83 @@ internal class OkHttpResumableUploadTransport(
   }
 
   private fun Response.uploadOffset(): Long = header("Upload-Offset")?.toLongOrNull()
-    ?: throw UploadFailure("The upload session did not report a valid offset")
+    ?: throw UploadFailure("The upload resource did not report a valid offset")
 
-  private fun String.sessionUrl(sessionId: String? = null): okhttp3.HttpUrl {
-    val builder = trimEnd('/').toHttpUrl().newBuilder().addPathSegments("assets/upload-session")
-    if (sessionId != null) builder.addPathSegment(sessionId)
+  private fun String.uploadUrl(uploadId: String? = null): okhttp3.HttpUrl {
+    val builder = trimEnd('/').toHttpUrl().newBuilder().addPathSegment("uploads")
+    if (uploadId != null) builder.addPathSegment(uploadId)
     return builder.build()
   }
+}
+
+internal fun sha1HexToReprDigest(hex: String): String {
+  require(hex.length == 40) { "The upload checksum must be 40 hex characters" }
+  val bytes = ByteArray(20) { index ->
+    hex.substring(index * 2, index * 2 + 2).toInt(16).toByte()
+  }
+  return "sha=:${Base64.getEncoder().encodeToString(bytes)}:"
+}
+
+internal fun encodeStructuredString(value: String): String {
+  val isAsciiPrintable = value.all { ch -> ch.code in 0x20..0x7E }
+  if (isAsciiPrintable) {
+    val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
+    return "\"$escaped\""
+  }
+  val encoded = StringBuilder("%\"")
+  for (byte in value.toByteArray(Charsets.UTF_8)) {
+    val unsigned = byte.toInt() and 0xFF
+    if (unsigned in 0x20..0x7E && unsigned != '%'.code && unsigned != '"'.code) {
+      encoded.append(unsigned.toChar())
+    } else {
+      encoded.append(String.format(Locale.US, "%%%02x", unsigned))
+    }
+  }
+  encoded.append('"')
+  return encoded.toString()
+}
+
+internal fun encodeAssetDataHeader(request: NativeUploadRequest): String {
+  val entries = mutableListOf<String>()
+  entries.add("original-file-name=${encodeStructuredString(request.originalFileName)}")
+  val modifiedAt = request.fields["fileModifiedAt"]
+    ?: request.fields["fileCreatedAt"]
+    ?: throw UploadFailure("The upload request is missing fileModifiedAt")
+  val createdAt = request.fields["fileCreatedAt"] ?: modifiedAt
+  entries.add("file-created-at=${encodeStructuredString(createdAt)}")
+  entries.add("file-modified-at=${encodeStructuredString(modifiedAt)}")
+  request.fields["isFavorite"]?.let { value ->
+    when (value.lowercase(Locale.US)) {
+      "true" -> entries.add("is-favorite=?1")
+      "false" -> entries.add("is-favorite=?0")
+    }
+  }
+  request.fields["visibility"]?.takeIf { it.isNotBlank() && VISIBILITY_TOKEN_REGEX.matches(it) }?.let { visibility ->
+    entries.add("visibility=$visibility")
+  }
+  request.fields["livePhotoVideoId"]?.takeIf { it.isNotBlank() }?.let { livePhotoVideoId ->
+    entries.add("live-photo-video-id=${encodeStructuredString(livePhotoVideoId)}")
+  }
+  val iCloudId = request.fields["iCloudId"] ?: request.fields["icloudId"]
+  iCloudId?.takeIf { it.isNotBlank() }?.let { id ->
+    entries.add("i-cloud-id=${encodeStructuredString(id)}")
+  }
+  return entries.joinToString(", ")
+}
+
+internal fun resolveChunkSize(uploadLimitHeader: String?, fallback: Long = DEFAULT_UPLOAD_CHUNK_SIZE): Long {
+  val serverMax = uploadLimitHeader
+    ?.let { MAX_APPEND_SIZE_REGEX.find(it)?.groupValues?.get(1)?.toLongOrNull() }
+    ?.takeIf { it > 0 }
+  if (serverMax != null) {
+    return minOf(serverMax, DEFAULT_UPLOAD_CHUNK_SIZE)
+  }
+  return fallback.takeIf { it > 0 }?.let { minOf(it, DEFAULT_UPLOAD_CHUNK_SIZE) } ?: DEFAULT_UPLOAD_CHUNK_SIZE
+}
+
+internal fun extractUploadId(location: String): String? {
+  val trimmed = location.trim().trimEnd('/')
+  if (trimmed.isEmpty()) return null
+  val segment = trimmed.substringAfterLast('/')
+  return segment.takeIf { it.isNotBlank() && it != "uploads" }
 }
