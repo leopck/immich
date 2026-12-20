@@ -1,0 +1,68 @@
+name: Build unsigned iPhone IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [build/unsigned-ios]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unsigned-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      MISE_ENV: ci
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: immich-app/devtools/actions/use-mise@e92a4508ccceb1df90266909c3d6a11346af1ca3
+        with:
+          github_token: ${{ github.token }}
+          working_directory: ./mobile
+
+      - name: Generate mobile dependencies and sources
+        run: |
+          xcodebuild -version
+          mise exec -- pnpm --filter immich-monorepo install --frozen-lockfile
+          mise //mobile:install:ci
+          mise //mobile:codegen
+
+      - name: Build for physical iPhones without signing
+        working-directory: mobile
+        run: mise exec -- flutter build ios --release --no-codesign
+
+      - name: Verify device binaries and package the IPA
+        working-directory: mobile/build/ios/iphoneos
+        run: |
+          set -euo pipefail
+          app=Immich.app
+          for bundle in "$app" "$app/PlugIns/ShareExtension.appex" "$app/PlugIns/WidgetExtension.appex"; do
+            executable=$(plutil -extract CFBundleExecutable raw "$bundle/Info.plist")
+            test "$(plutil -extract DTPlatformName raw "$bundle/Info.plist")" = iphoneos
+            lipo "$bundle/$executable" -verify_arch arm64
+            test ! -e "$bundle/embedded.mobileprovision"
+          done
+          test -f "$app/Frameworks/App.framework/App"
+          test -f "$app/Frameworks/Flutter.framework/Flutter"
+          mkdir Payload
+          mv "$app" Payload/
+          ditto -c -k --keepParent --norsrc Payload Immich-unsigned.ipa
+          unzip -tq Immich-unsigned.ipa
+          shasum -a 256 Immich-unsigned.ipa
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Immich-unsigned-${{ github.sha }}
+          path: mobile/build/ios/iphoneos/Immich-unsigned.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
