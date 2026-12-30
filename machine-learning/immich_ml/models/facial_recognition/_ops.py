@@ -71,3 +71,10 @@ def umeyama(src: NDArray[np.float32], dst: NDArray[np.float32]) -> NDArray[np.fl
 
 def align_face(image: NDArray[np.uint8], kps: NDArray[np.float32], crop: NDArray[np.uint8]) -> None:
     cv2.warpAffine(image, umeyama(kps, ARCFACE_DST), (ALIGNED_SIZE, ALIGNED_SIZE), dst=crop)
+
+
+def align_faces(image: NDArray[np.uint8], landmarks: NDArray[np.float32], crops: NDArray[np.uint8]) -> None:
+    from immich_ml.models.gpu_preprocess import warp_affine_batch_rgb
+
+    matrices = [umeyama(kps, ARCFACE_DST) for kps in landmarks]
+    warp_affine_batch_rgb(image, matrices, ALIGNED_SIZE, crops)

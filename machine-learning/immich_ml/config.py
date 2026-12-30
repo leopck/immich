@@ -78,6 +78,7 @@ class Settings(BaseSettings):
     max_batch_size: MaxBatchSize = MaxBatchSize()
     model_organization: ModelOrganization = ModelOrganization.APP
     model_revision: str = "v2"
+    opencl_preprocess: bool = False
 
     @property
     def legacy_models(self) -> bool:
