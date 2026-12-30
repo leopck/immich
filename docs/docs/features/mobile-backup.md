@@ -54,6 +54,21 @@ When enabled, Immich automatically creates albums on the server that mirror the 
 
 This is a one-way sync from your device to the server. You can enable this feature at any time and use the **Reorganize into album** button to backfill existing uploads into their corresponding albums.
 
+## Resumable uploads in this fork
+
+The fork uses resumable uploads for files larger than 50 MiB on Android and
+iPhone. Each request carries at most 50 MiB of file data. This keeps large
+videos under the Cloudflare Free request limit.
+
+Use server `v4.0.0` or newer. On an older server, the app falls back to one
+multipart request. Proxy limits then apply to the whole file.
+
+Android uses WorkManager. iOS uses background URLSession tasks. The operating
+system controls when transfers run. On retry, the app asks the server how
+many bytes it kept. An expired upload must start again.
+
+See [installation and release checks](/install/cloudflare-resumable-uploads).
+
 ## Platform specific features
 
 ### Android

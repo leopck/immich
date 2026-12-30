@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/asset/asset_metadata.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart' hide AssetVisibility;
@@ -240,7 +239,19 @@ class ForegroundUploadService {
     await Future.wait(workerFutures);
   }
 
-  @visibleForTesting
+  /// Returns whether the remaining background uploads may continue
+  Future<bool> uploadBackgroundAsset(LocalAsset asset, Completer<void> cancelToken) async {
+    if (_shouldRequireWiFi(asset) && !(await _connectivityApi.getCapabilities()).isUnmetered) {
+      return true;
+    }
+    if (cancelToken.isCompleted) {
+      return false;
+    }
+    shouldAbortUpload = false;
+    await uploadSingleAsset(asset, cancelToken, callbacks: const UploadCallbacks());
+    return !shouldAbortUpload;
+  }
+
   Future<void> uploadSingleAsset(
     LocalAsset asset,
     Completer<void>? cancelToken, {
@@ -303,16 +314,17 @@ class ForegroundUploadService {
         // For live photos, get the motion video file
         if (entity.isLivePhoto) {
           livePhotoFile = await _storageRepository.getMotionFileForAsset(asset);
-          if (livePhotoFile == null) {
-            _logger.warning("Failed to obtain motion part of the livePhoto - ${asset.name}");
-            callbacks.onError?.call(asset.localId!, assetNotFoundOnDevice);
-          }
         }
       }
 
       if (file == null) {
         _logger.warning("Failed to obtain file from iCloud for asset ${asset.id} - ${asset.name}");
         callbacks.onError?.call(asset.localId!, t.asset_not_found_on_icloud);
+        return;
+      }
+      if (entity.isLivePhoto && livePhotoFile == null) {
+        _logger.warning("Failed to obtain motion part of the live photo - ${asset.name}");
+        callbacks.onError?.call(asset.localId!, assetNotFoundOnDevice);
         return;
       }
 
@@ -349,11 +361,23 @@ class ForegroundUploadService {
               ? (bytes, totalBytes) => onProgress(asset.localId!, livePhotoTitle, bytes, totalBytes)
               : null,
           logContext: 'livePhotoVideo[${asset.localId}]',
+          localId: '${asset.localId!}:livePhotoVideo',
+          requiresWifi: _shouldRequireWiFi(asset),
         );
 
-        if (livePhotoResult.isSuccess && livePhotoResult.remoteAssetId != null) {
-          livePhotoVideoId = livePhotoResult.remoteAssetId;
+        if (livePhotoResult.isCancelled || (cancelToken?.isCompleted ?? false)) {
+          shouldAbortUpload = true;
+          return;
         }
+        if (!livePhotoResult.isSuccess || livePhotoResult.remoteAssetId == null) {
+          final message = livePhotoResult.errorMessage ?? 'Live Photo video upload failed';
+          callbacks.onError?.call(asset.localId!, message);
+          if (message == 'Quota has been exceeded!') {
+            shouldAbortUpload = true;
+          }
+          return;
+        }
+        livePhotoVideoId = livePhotoResult.remoteAssetId;
       }
 
       if (livePhotoVideoId != null) {
@@ -386,6 +410,9 @@ class ForegroundUploadService {
             ? (bytes, totalBytes) => onProgress(asset.localId!, originalFileName, bytes, totalBytes)
             : null,
         logContext: 'asset[${asset.localId}]',
+        localId: '${asset.localId!}:asset',
+        checksum: asset.checksum,
+        requiresWifi: _shouldRequireWiFi(asset),
       );
 
       if (result.isSuccess && result.remoteAssetId != null) {
@@ -456,6 +483,8 @@ class ForegroundUploadService {
         cancelToken: cancelToken,
         onProgress: onProgress,
         logContext: 'shareIntent[$fileId]',
+        localId: '$fileId:share',
+        requiresWifi: false,
       );
     } catch (e) {
       return UploadResult.error(errorMessage: e.toString());

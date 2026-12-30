@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -15,6 +16,7 @@ import 'package:immich_mobile/domain/services/store.service.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/store.repository.dart';
+import 'package:immich_mobile/repositories/upload.repository.dart';
 import 'package:immich_mobile/services/background_upload.service.dart';
 import 'package:mocktail/mocktail.dart';
 
@@ -32,6 +34,7 @@ void main() {
   late MockBackupRepository mockBackupRepository;
   late MockAssetMediaRepository mockAssetMediaRepository;
   late MockAssetService mockAssetService;
+  late MockForegroundUploadService mockForegroundUploadService;
   late Drift db;
 
   setUpAll(() async {
@@ -45,6 +48,8 @@ void main() {
     await SettingsRepository.ensureInitialized(db);
 
     await Store.put(StoreKey.serverEndpoint, 'http://test-server.com');
+    registerFallbackValue(LocalAssetStub.image1);
+    registerFallbackValue(Completer<void>());
   });
 
   setUp(() {
@@ -54,6 +59,8 @@ void main() {
     mockBackupRepository = MockBackupRepository();
     mockAssetMediaRepository = MockAssetMediaRepository();
     mockAssetService = MockAssetService();
+    mockForegroundUploadService = MockForegroundUploadService();
+    when(() => mockForegroundUploadService.uploadBackgroundAsset(any(), any())).thenAnswer((_) async => true);
     when(() => mockAssetService.stackEditedUpload(any(), any(), any())).thenAnswer((_) async {});
     when(() => mockBackupRepository.markIfUnsupported(any(), any())).thenAnswer((_) async => false);
 
@@ -64,6 +71,7 @@ void main() {
       mockBackupRepository,
       mockAssetMediaRepository,
       mockAssetService,
+      mockForegroundUploadService,
     );
 
     mockUploadRepository.onUploadStatus = (_) {};
@@ -265,6 +273,7 @@ void main() {
         mockBackupRepository,
         mockAssetMediaRepository,
         mockAssetService,
+        mockForegroundUploadService,
       );
       addTearDown(() => sutWithV24.dispose());
 
@@ -316,6 +325,7 @@ void main() {
         mockBackupRepository,
         mockAssetMediaRepository,
         mockAssetService,
+        mockForegroundUploadService,
       );
       addTearDown(() => sutAndroid.dispose());
 
@@ -357,6 +367,7 @@ void main() {
         mockBackupRepository,
         mockAssetMediaRepository,
         mockAssetService,
+        mockForegroundUploadService,
       );
       addTearDown(() => sutWithV24.dispose());
 
@@ -398,6 +409,7 @@ void main() {
         mockBackupRepository,
         mockAssetMediaRepository,
         mockAssetService,
+        mockForegroundUploadService,
       );
       addTearDown(() => sutWithV24.dispose());
 
@@ -482,6 +494,46 @@ void main() {
 
       verify(() => mockAssetService.stackEditedUpload(asset.id, 'still', 'sha')).called(1);
       verifyNoMoreInteractions(mockAssetService);
+    });
+  });
+
+  group('resumable uploads', () {
+    late LocalAsset first;
+    late LocalAsset second;
+
+    setUp(() {
+      first = LocalAssetStub.image1;
+      second = first.copyWith(id: 'second');
+      final directory = Directory.systemTemp.createTempSync();
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final file = File('${directory.path}/large.mov');
+      file.openSync(mode: FileMode.write)
+        ..truncateSync(UploadRepository.resumableThreshold + 1)
+        ..closeSync();
+
+      final entity = MockAssetEntity();
+      when(() => entity.isLivePhoto).thenReturn(false);
+      when(() => mockStorageRepository.clearCache()).thenAnswer((_) async {});
+      when(() => mockBackupRepository.getCandidates(any())).thenAnswer((_) async => [first, second]);
+      when(() => mockStorageRepository.getAssetEntityForAsset(any())).thenAnswer((_) async => entity);
+      when(() => mockStorageRepository.getFileForAsset(any())).thenAnswer((_) async => file);
+    });
+
+    test('routes large background assets through the shared native path', () async {
+      await sut.uploadBackupCandidates('user');
+
+      verify(() => mockForegroundUploadService.uploadBackgroundAsset(first, any())).called(1);
+      verify(() => mockForegroundUploadService.uploadBackgroundAsset(second, any())).called(1);
+      verifyNever(() => mockUploadRepository.enqueueBackgroundAll(any()));
+    });
+
+    test('stops queueing once an upload reports cancellation, an account change or a full quota', () async {
+      when(() => mockForegroundUploadService.uploadBackgroundAsset(first, any())).thenAnswer((_) async => false);
+
+      await sut.uploadBackupCandidates('user');
+
+      verifyNever(() => mockForegroundUploadService.uploadBackgroundAsset(second, any()));
+      verifyNever(() => mockUploadRepository.enqueueBackgroundAll(any()));
     });
   });
 

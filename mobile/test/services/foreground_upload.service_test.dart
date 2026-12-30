@@ -70,7 +70,7 @@ void main() {
     );
   });
 
-  List<Map<String, String>> captureFields() {
+  List<Map<String, String>> captureFields({UploadResult? result}) {
     final captured = <Map<String, String>>[];
     when(
       () => mockUploadRepository.uploadFile(
@@ -80,11 +80,14 @@ void main() {
         cancelToken: any(named: 'cancelToken'),
         onProgress: any(named: 'onProgress'),
         logContext: any(named: 'logContext'),
+        localId: any(named: 'localId'),
+        checksum: any(named: 'checksum'),
+        requiresWifi: any(named: 'requiresWifi'),
       ),
     ).thenAnswer((invocation) async {
       final fields = invocation.namedArguments[#fields] as Map<String, String>;
       captured.add(Map.of(fields));
-      return UploadResult.success(remoteAssetId: 'remote-${captured.length}');
+      return result ?? UploadResult.success(remoteAssetId: 'remote-${captured.length}');
     });
     return captured;
   }
@@ -99,6 +102,9 @@ void main() {
         cancelToken: any(named: 'cancelToken'),
         onProgress: any(named: 'onProgress'),
         logContext: any(named: 'logContext'),
+        localId: any(named: 'localId'),
+        checksum: any(named: 'checksum'),
+        requiresWifi: any(named: 'requiresWifi'),
       ),
     ).thenAnswer((invocation) async {
       captured.add(invocation.namedArguments[#originalFileName] as String);
@@ -107,7 +113,56 @@ void main() {
     return captured;
   }
 
+  group('uploadBackgroundAsset', () {
+    test('skips a Wi-Fi-only asset on cellular and lets the queue continue', () async {
+      when(() => mockConnectivityApi.getCapabilities()).thenAnswer((_) async => [NetworkCapability.cellular]);
+
+      expect(await sut.uploadBackgroundAsset(LocalAssetStub.image1, Completer<void>()), isTrue);
+
+      verifyNever(() => mockAssetService.getLocalAsset(any()));
+    });
+
+    test('stops the queue when the upload is cancelled or the quota is full', () async {
+      final asset = LocalAssetStub.image1;
+      final entity = MockAssetEntity();
+      when(() => entity.isLivePhoto).thenReturn(false);
+      when(() => mockConnectivityApi.getCapabilities()).thenAnswer((_) async => [NetworkCapability.unmetered]);
+      when(() => mockStorageRepository.getAssetEntityForAsset(asset)).thenAnswer((_) async => entity);
+      when(() => mockStorageRepository.isAssetAvailableLocally(asset.id)).thenAnswer((_) async => true);
+      when(() => mockStorageRepository.getFileForAsset(asset.id)).thenAnswer((_) async => File('video.mov'));
+      when(() => mockAssetMediaRepository.getOriginalFilename(asset.id)).thenAnswer((_) async => 'video.mov');
+
+      captureFields(result: UploadResult.cancelled());
+      expect(await sut.uploadBackgroundAsset(asset, Completer<void>()), isFalse);
+
+      captureFields(result: UploadResult.error(errorMessage: 'Quota has been exceeded!'));
+      expect(await sut.uploadBackgroundAsset(asset, Completer<void>()), isFalse);
+
+      captureFields(result: UploadResult.error(errorMessage: 'connection lost'));
+      expect(await sut.uploadBackgroundAsset(asset, Completer<void>()), isTrue);
+    });
+  });
+
   group('uploadSingleAsset', () {
+    test('does not back up a still alone after the Live Photo video fails', () async {
+      final asset = LocalAssetStub.image1;
+      final entity = MockAssetEntity();
+      when(() => entity.isLivePhoto).thenReturn(true);
+      when(() => mockStorageRepository.getAssetEntityForAsset(asset)).thenAnswer((_) async => entity);
+      when(() => mockStorageRepository.isAssetAvailableLocally(asset.id)).thenAnswer((_) async => true);
+      when(() => mockStorageRepository.getFileForAsset(asset.id)).thenAnswer((_) async => File('still.heic'));
+      when(() => mockStorageRepository.getMotionFileForAsset(asset)).thenAnswer((_) async => File('video.mov'));
+      when(() => mockAssetMediaRepository.getOriginalFilename(asset.id)).thenAnswer((_) async => 'live.heic');
+      final uploads = captureFields(result: UploadResult.error(errorMessage: 'connection lost'));
+      final errors = <String>[];
+
+      await sut.uploadSingleAsset(asset, null, callbacks: UploadCallbacks(onError: (_, error) => errors.add(error)));
+
+      expect(uploads.single['visibility'], 'hidden');
+      expect(errors, ['connection lost']);
+      verifyNever(() => mockAssetService.stackEditedUpload(any(), any(), any()));
+    });
+
     test('should upload the motion part hidden and keep the still image visible', () async {
       final asset = LocalAssetStub.image1;
       final mockEntity = MockAssetEntity();

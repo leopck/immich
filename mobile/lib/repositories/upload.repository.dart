@@ -9,16 +9,22 @@ import 'package:immich_mobile/constants/constants.dart';
 import 'package:immich_mobile/domain/models/store.model.dart';
 import 'package:immich_mobile/entities/store.entity.dart';
 import 'package:immich_mobile/infrastructure/repositories/network.repository.dart';
+import 'package:immich_mobile/infrastructure/repositories/resumable_upload.repository.dart';
+import 'package:immich_mobile/platform/resumable_upload_api.g.dart';
 import 'package:logging/logging.dart';
 
 final uploadRepositoryProvider = Provider((ref) => UploadRepository());
 
 class UploadRepository {
+  static const resumableThreshold = 50 * 1024 * 1024;
+
   final Logger logger = Logger('UploadRepository');
+  final ResumableUploadRepository _resumableUploadRepository;
   void Function(TaskStatusUpdate)? onUploadStatus;
   void Function(TaskProgressUpdate)? onTaskProgress;
 
-  UploadRepository() {
+  UploadRepository({ResumableUploadRepository? resumableUploadRepository})
+    : _resumableUploadRepository = resumableUploadRepository ?? ResumableUploadRepository() {
     FileDownloader().registerCallbacks(
       group: kBackupGroup,
       taskStatusCallback: (update) => onUploadStatus?.call(update),
@@ -65,8 +71,69 @@ class UploadRepository {
     void Function(int bytes, int totalBytes)? onProgress,
     required String logContext,
     Client? httpClient,
+    String? localId,
+    String? checksum,
+    bool requiresWifi = true,
+  }) async {
+    if (cancelToken?.isCompleted ?? false) {
+      return UploadResult.cancelled();
+    }
+    try {
+      if (file.lengthSync() > resumableThreshold) {
+        final endpoint = Store.get(StoreKey.serverEndpoint);
+        final userId = Store.tryGet(StoreKey.currentUser)?.id;
+        final result = await _resumableUploadRepository.upload(
+          file: file,
+          originalFileName: originalFileName,
+          fields: fields,
+          cancelToken: cancelToken,
+          onProgress: onProgress,
+          localId: localId ?? originalFileName,
+          checksum: checksum,
+          requiresWifi: requiresWifi,
+        );
+        if ((cancelToken?.isCompleted ?? false) ||
+            endpoint != Store.tryGet(StoreKey.serverEndpoint) ||
+            userId != Store.tryGet(StoreKey.currentUser)?.id) {
+          return UploadResult.cancelled();
+        }
+        if (result.state == ResumableUploadState.completed && result.assetId != null) {
+          return UploadResult.success(remoteAssetId: result.assetId!);
+        }
+        if (result.state == ResumableUploadState.cancelled) {
+          return UploadResult.cancelled();
+        }
+        if (result.state != ResumableUploadState.unsupported) {
+          return UploadResult.error(errorMessage: result.errorMessage ?? 'Resumable upload did not complete');
+        }
+      }
+    } catch (error, stackTrace) {
+      logger.warning('Upload $logContext failed', error, stackTrace);
+      return UploadResult(isSuccess: false, isCancelled: false, errorMessage: error.toString(), error: error);
+    }
+
+    return _uploadMultipart(
+      file: file,
+      originalFileName: originalFileName,
+      fields: fields,
+      cancelToken: cancelToken,
+      onProgress: onProgress,
+      logContext: logContext,
+      httpClient: httpClient,
+    );
+  }
+
+  Future<UploadResult> _uploadMultipart({
+    required File file,
+    required String originalFileName,
+    required Map<String, String> fields,
+    required Completer<void>? cancelToken,
+    void Function(int bytes, int totalBytes)? onProgress,
+    required String logContext,
+    Client? httpClient,
   }) async {
     final String savedEndpoint = Store.get(StoreKey.serverEndpoint);
+    final userId = Store.tryGet(StoreKey.currentUser)?.id;
 
     ProgressMultipartRequest buildRequest() {
       final request = ProgressMultipartRequest(
@@ -88,6 +155,11 @@ class UploadRepository {
       } on RequestAbortedException {
         rethrow;
       } on ClientException catch (error) {
+        if ((cancelToken?.isCompleted ?? false) ||
+            savedEndpoint != Store.tryGet(StoreKey.serverEndpoint) ||
+            userId != Store.tryGet(StoreKey.currentUser)?.id) {
+          return UploadResult.cancelled();
+        }
         logger.warning("Upload $logContext failed before a response, resending once", error);
         response = await client.send(buildRequest());
       }
