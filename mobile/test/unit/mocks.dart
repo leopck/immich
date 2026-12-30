@@ -10,6 +10,7 @@ import 'package:immich_mobile/domain/models/exif.model.dart';
 import 'package:immich_mobile/domain/models/tag.model.dart';
 import 'package:immich_mobile/domain/models/user.model.dart';
 import 'package:immich_mobile/platform/native_sync_api.g.dart';
+import 'package:immich_mobile/services/cleanup.service.dart';
 import 'package:immich_mobile/services/foreground_upload.service.dart';
 import 'package:immich_mobile/utils/option.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
@@ -196,6 +197,7 @@ class ServiceMocks {
 
   void _stubCleanupService() {
     when(cleanup.deleteLocalAssets).thenAnswer((_) async => 0);
+    when(cleanup.deleteBackedUpAssets).thenAnswer((_) async => (deleted: 0, kept: 0));
   }
 
   void _stubTagApi() {
@@ -392,6 +394,9 @@ extension type const RemoteAlbumServiceStub(MockRemoteAlbumService service) impl
 extension type const CleanupServiceStub(MockCleanupService service) implements Stub<MockCleanupService> {
   Future<int> Function() get deleteLocalAssets =>
       () => service.deleteLocalAssets(any());
+
+  Future<CleanupResult> Function() get deleteBackedUpAssets =>
+      () => service.deleteBackedUpAssets(any());
 }
 
 extension type const NativeSyncApiStub(MockNativeSyncApi api) implements Stub<MockNativeSyncApi> {

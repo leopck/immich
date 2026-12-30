@@ -156,8 +156,10 @@ class MediumRepositoryContext {
         );
   }
 
-  Future<void> newRemoteExif({required String assetId, String? city}) {
-    return db.into(db.remoteExifEntity).insert(RemoteExifEntityCompanion(assetId: .new(assetId), city: .new(city)));
+  Future<void> newRemoteExif({required String assetId, String? city, int? fileSize}) {
+    return db
+        .into(db.remoteExifEntity)
+        .insert(RemoteExifEntityCompanion(assetId: .new(assetId), city: .new(city), fileSize: .new(fileSize)));
   }
 
   Future<RemoteAssetCloudIdEntityData> newRemoteAssetCloudId({
@@ -295,6 +297,7 @@ class MediumRepositoryContext {
     int? size,
     DateTime? updatedAt,
     bool? unsupported,
+    AssetPlaybackStyle? playbackStyle,
   }) async {
     id ??= TestUtils.uuid();
     createdAt ??= TestUtils.date();
@@ -309,6 +312,7 @@ class MediumRepositoryContext {
             durationMs: .new(durationMs ?? 0),
             orientation: .new(orientation ?? 0),
             size: .new(size),
+            playbackStyle: .new(playbackStyle ?? .unknown),
             updatedAt: .new(TestUtils.date(updatedAt)),
             checksum: _resolveUndefined(checksum, checksumOption, const Uuid().v4()),
             previousChecksum: .new(previousChecksum),

@@ -100,6 +100,7 @@ open class NativeSyncApiImplBase(context: Context) : ImmichPlugin(), ActivityAwa
     }.toTypedArray()
 
     const val HASH_BUFFER_SIZE = 2 * 1024 * 1024
+    private const val ID_QUERY_CHUNK_SIZE = 500
 
     // _special_format: added in API level 37, also in S Extensions 21+
     // https://developer.android.com/reference/android/provider/MediaStore.Files.FileColumns#SPECIAL_FORMAT
@@ -547,6 +548,21 @@ open class NativeSyncApiImplBase(context: Context) : ImmichPlugin(), ActivityAwa
   override fun onDetachedFromActivity() {
     mediaTrashDelegate.onDetachedFromActivity()
   }
+
+  fun getDeletableAssetIds(assetIds: List<String>): List<String> =
+    assetIds.chunked(ID_QUERY_CHUNK_SIZE).flatMap { ids ->
+      val placeholders = ids.joinToString(",") { "?" }
+      getCursor(
+        MediaStore.VOLUME_EXTERNAL,
+        "${MediaStore.MediaColumns._ID} IN ($placeholders)",
+        ids.toTypedArray(),
+        arrayOf(MediaStore.MediaColumns._ID),
+      )?.use { cursor ->
+        buildList {
+          while (cursor.moveToNext()) add(cursor.getLong(0).toString())
+        }
+      } ?: emptyList()
+    }
 
   // This method is only implemented on iOS; on Android, we do not have a concept of cloud IDs
   @Suppress("unused", "UNUSED_PARAMETER")

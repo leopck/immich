@@ -61,6 +61,17 @@ Now make sure that the local album is selected in the backup screen (steps 1-2 a
 
 <img src={require('./img/free-up-space.webp').default} title="Free up space" />
 
+The card at the top of the page shows how many backed up items your device holds and how much space they use. It respects your `Keep on device` settings. Use it to remove everything in one step, or use the steps below it to choose a cutoff date first.
+
+Before anything is removed, Immich checks each item again:
+
+- The file on your device must be unchanged since it was backed up.
+- Your server must confirm that it still has an identical copy that is not in the trash. If the server cannot be reached, nothing is removed.
+- On iOS, the server must also have the video part of a Live Photo.
+- Your device must allow the item to be removed. For example, iOS does not allow this for photos synced from a computer.
+
+Items that fail a check stay on your device, and Immich tells you how many it kept.
+
 1.  **Configuration:**
     - **Cutoff date:** Free Up Space will only look for photos and videos **on or before** this date. Photos removed from the device don't show up in other (messaging) apps and have to be shared from Immich in order to send them.
     - **Keep favorites:** This works the same way `Keep albums` does. By default, favorited assets are preserved on your device.

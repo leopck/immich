@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
 import 'package:immich_mobile/domain/models/asset_edit.model.dart' hide AssetEditAction;
@@ -19,6 +20,8 @@ final assetApiRepositoryProvider = Provider(
 );
 
 class AssetApiRepository extends ApiRepository {
+  static const _bulkUploadCheckBatchSize = 5000;
+
   final AssetsApi _api;
   final StacksApi _stacksApi;
   final TrashApi _trashApi;
@@ -27,6 +30,26 @@ class AssetApiRepository extends ApiRepository {
 
   Future<void> delete(List<String> ids, bool force) async {
     return _api.deleteAssets(AssetBulkDeleteDto(ids: ids, force: Optional.present(force)));
+  }
+
+  Future<Set<String>> getBackedUpIds(Map<String, String> checksumsById) async {
+    final backedUpIds = <String>{};
+    for (final batch in checksumsById.entries.slices(_bulkUploadCheckBatchSize)) {
+      final response = await checkNull(
+        _api.checkBulkUpload(
+          AssetBulkUploadCheckDto(
+            assets: [for (final entry in batch) AssetBulkUploadCheckItem(id: entry.key, checksum: entry.value)],
+          ),
+        ),
+      );
+      for (final result in response.results) {
+        final isDuplicate = result.action == AssetUploadAction.reject && result.assetId.orElse(null) != null;
+        if (isDuplicate && result.isTrashed.orElse(null) == false) {
+          backedUpIds.add(result.id);
+        }
+      }
+    }
+    return backedUpIds;
   }
 
   Future<void> restoreTrash(List<String> ids) async {

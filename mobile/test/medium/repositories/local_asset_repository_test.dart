@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:immich_mobile/constants/enums.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
@@ -441,6 +442,77 @@ void main() {
 
       expect(result.assets.length, 1);
       expect(result.assets.first.id, videoAsset.id);
+    });
+  });
+
+  group('getRemovalCandidates sizes and duplicates', () {
+    final cutoffDate = DateTime(2024, 1, 1);
+    final beforeCutoff = DateTime(2023, 12, 31);
+    late String userId;
+
+    setUp(() async => userId = (await ctx.newUser()).id);
+    tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+    test('counts an asset once when an external library holds the same file', () async {
+      final uploaded = await ctx.newRemoteAsset(ownerId: userId);
+      final external = await ctx.newRemoteAsset(ownerId: userId, checksum: uploaded.checksum, libraryId: 'library');
+      await ctx.newRemoteExif(assetId: uploaded.id, fileSize: 100);
+      await ctx.newRemoteExif(assetId: external.id, fileSize: 100);
+      final local = await ctx.newLocalAsset(checksum: uploaded.checksum, createdAt: beforeCutoff);
+
+      final result = await sut.getRemovalCandidates(userId, cutoffDate);
+
+      expect(result.assets.map((asset) => asset.id), [local.id]);
+      expect(result.totalBytes, 100);
+    });
+
+    test('keeps an iOS Live Photo whose video is not on the server', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      final remote = await ctx.newRemoteAsset(ownerId: userId);
+      await ctx.newLocalAsset(checksum: remote.checksum, createdAt: beforeCutoff, playbackStyle: .livePhoto);
+
+      final result = await sut.getRemovalCandidates(userId, cutoffDate);
+
+      expect(result.assets, isEmpty);
+    });
+
+    test('includes the video of an iOS Live Photo in the size', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      final motion = await ctx.newRemoteAsset(ownerId: userId, visibility: .hidden, type: .video);
+      final still = await ctx.newRemoteAsset(ownerId: userId, livePhotoVideoId: motion.id);
+      await ctx.newRemoteExif(assetId: motion.id, fileSize: 70);
+      await ctx.newRemoteExif(assetId: still.id, fileSize: 30);
+      await ctx.newLocalAsset(checksum: still.checksum, createdAt: beforeCutoff, playbackStyle: .livePhoto);
+
+      final result = await sut.getRemovalCandidates(userId, cutoffDate);
+
+      expect(result.assets, hasLength(1));
+      expect(result.totalBytes, 100);
+    });
+
+    test('removes an Android motion photo because its single file holds the video', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      final remote = await ctx.newRemoteAsset(ownerId: userId);
+      final local = await ctx.newLocalAsset(
+        checksum: remote.checksum,
+        createdAt: beforeCutoff,
+        size: 120,
+        playbackStyle: .livePhoto,
+      );
+
+      final result = await sut.getRemovalCandidates(userId, cutoffDate);
+
+      expect(result.assets.map((asset) => asset.id), [local.id]);
+      expect(result.totalBytes, 120);
+    });
+  });
+
+  group('getChecksums', () {
+    test('omits unknown and unhashed assets', () async {
+      final hashed = await ctx.newLocalAsset(checksum: 'hash');
+      final unhashed = await ctx.newLocalAsset(checksumOption: const Option.none());
+
+      expect(await sut.getChecksums([hashed.id, unhashed.id, 'missing']), {hashed.id: 'hash'});
     });
   });
 

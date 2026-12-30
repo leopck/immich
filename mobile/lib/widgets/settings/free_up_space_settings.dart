@@ -10,6 +10,8 @@ import 'package:immich_mobile/extensions/build_context_extensions.dart';
 import 'package:immich_mobile/extensions/datetime_extensions.dart';
 import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/generated/translations.g.dart';
+import 'package:immich_mobile/presentation/widgets/cleanup/free_up_space_card.widget.dart';
+import 'package:immich_mobile/presentation/widgets/cleanup/remove_backed_up_assets.dart';
 import 'package:immich_mobile/providers/cleanup.provider.dart';
 import 'package:immich_mobile/providers/haptic_feedback.provider.dart';
 import 'package:immich_mobile/providers/infrastructure/album.provider.dart';
@@ -145,33 +147,28 @@ class _FreeUpSpaceSettingsState extends ConsumerState<FreeUpSpaceSettings> {
     }
 
     ref.read(hapticFeedbackProvider.notifier).mediumImpact();
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) =>
-          _DeleteConfirmationDialog(assetCount: state.assetsToDelete.length, cutoffDate: state.selectedDate!),
+    final removed = await confirmAndRemoveBackedUpAssets(
+      context,
+      ref,
+      assets: state.assetsToDelete,
+      description: context.t.cleanup_confirm_description(
+        count: state.assetsToDelete.length,
+        date: DateFormat.yMMMd(resolvedDateTimeLocale()).format(state.selectedDate!),
+      ),
     );
 
-    if (confirmed != true || !context.mounted) {
+    if (!mounted) {
+      return;
+    }
+    if (removed) {
+      context.router.popUntilRoot();
       return;
     }
 
-    final deletedCount = await ref.read(cleanupProvider.notifier).deleteAssets();
-
-    if (mounted && deletedCount > 0) {
-      ref.read(hapticFeedbackProvider.notifier).heavyImpact();
-
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => _DeleteSuccessDialog(deletedCount: deletedCount),
-      );
-
-      if (mounted) {
-        context.router.popUntilRoot();
-      }
-      return;
-    }
-
-    setState(() => _currentStep = CleanupStep.selectDate);
+    setState(() {
+      _hasScanned = ref.read(cleanupProvider).assetsToDelete.isNotEmpty;
+      _currentStep = _calculatedStep;
+    });
   }
 
   void _showAssetsPreview(List<LocalAsset> assets) {
@@ -278,6 +275,8 @@ class _FreeUpSpaceSettingsState extends ConsumerState<FreeUpSpaceSettings> {
                 child: Text(context.t.free_up_space_description, style: context.textTheme.bodyMedium),
               ),
             ),
+
+            const Padding(padding: EdgeInsets.fromLTRB(16, 0, 16, 16), child: FreeUpSpaceCard()),
 
             // Keep on device settings card
             Padding(
@@ -673,69 +672,6 @@ class _FreeUpSpaceSettingsState extends ConsumerState<FreeUpSpaceSettings> {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _DeleteConfirmationDialog extends StatelessWidget {
-  final int assetCount;
-  final DateTime cutoffDate;
-
-  const _DeleteConfirmationDialog({required this.assetCount, required this.cutoffDate});
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text(context.t.cleanup_confirm_prompt_title),
-      content: Text(
-        context.t.cleanup_confirm_description(
-          count: assetCount,
-          date: DateFormat.yMMMd(resolvedDateTimeLocale()).format(cutoffDate),
-        ),
-        style: context.textTheme.labelLarge?.copyWith(fontSize: 15),
-      ),
-      actions: [
-        TextButton(onPressed: () => ContextHelper(context).pop(false), child: Text(context.t.cancel)),
-        ElevatedButton(
-          onPressed: () => ContextHelper(context).pop(true),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: context.colorScheme.error,
-            foregroundColor: context.colorScheme.onError,
-          ),
-          child: Text(context.t.confirm),
-        ),
-      ],
-    );
-  }
-}
-
-class _DeleteSuccessDialog extends StatelessWidget {
-  final int deletedCount;
-
-  const _DeleteSuccessDialog({required this.deletedCount});
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      icon: Icon(Icons.check_circle, color: context.colorScheme.primary, size: 48),
-      title: Text(context.t.success),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            context.t.cleanup_deleted_assets(count: deletedCount),
-            style: context.textTheme.labelLarge?.copyWith(fontSize: 16),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 16),
-          Text(
-            context.t.cleanup_trash_hint,
-            style: context.textTheme.labelLarge?.copyWith(fontSize: 16, color: context.primaryColor),
-            textAlign: TextAlign.center,
-          ),
-        ],
-      ),
-      actions: [ElevatedButton(onPressed: () => ContextHelper(context).pop(), child: Text(context.t.done))],
     );
   }
 }

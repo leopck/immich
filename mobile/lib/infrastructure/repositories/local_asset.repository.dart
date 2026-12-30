@@ -10,6 +10,7 @@ import 'package:immich_mobile/data/db/main/table/local/asset.dart';
 import 'package:immich_mobile/data/db/main/table/local/asset.drift.dart';
 import 'package:immich_mobile/domain/models/album/local_album.model.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
+import 'package:immich_mobile/extensions/platform_extensions.dart';
 import 'package:immich_mobile/infrastructure/repositories/local_asset.repository.drift.dart';
 
 class RemovalCandidatesResult {
@@ -156,6 +157,19 @@ class LocalAssetRepository extends DatabaseAccessor<Drift> with $LocalAssetRepos
     return result;
   }
 
+  Future<Map<String, String>> getChecksums(Iterable<String> ids) async {
+    final checksums = <String, String>{};
+    for (final slice in ids.toSet().slices(kDriftMaxChunk)) {
+      final query = _db.localAssetEntity.selectOnly()
+        ..addColumns([_db.localAssetEntity.id, _db.localAssetEntity.checksum])
+        ..where(_db.localAssetEntity.id.isIn(slice) & _db.localAssetEntity.checksum.isNotNull());
+      for (final row in await query.get()) {
+        checksums[row.read(_db.localAssetEntity.id)!] = row.read(_db.localAssetEntity.checksum)!;
+      }
+    }
+    return checksums;
+  }
+
   Future<RemovalCandidatesResult> getRemovalCandidates(
     String userId,
     DateTime cutoffDate, {
@@ -174,15 +188,24 @@ class LocalAssetRepository extends DatabaseAccessor<Drift> with $LocalAssetRepos
       ])
       ..where(_db.localAlbumEntity.isIosSharedAlbum.equals(true));
 
+    final motionExif = _db.alias(_db.remoteExifEntity, 'motion_exif');
     final query = _db.localAssetEntity.select().join([
       innerJoin(_db.remoteAssetEntity, _db.localAssetEntity.checksum.equalsExp(_db.remoteAssetEntity.checksum)),
       leftOuterJoin(_db.remoteExifEntity, _db.remoteAssetEntity.id.equalsExp(_db.remoteExifEntity.assetId)),
+      leftOuterJoin(motionExif, _db.remoteAssetEntity.livePhotoVideoId.equalsExp(motionExif.assetId)),
     ]);
 
     Expression<bool> whereClause =
         _db.localAssetEntity.createdAt.isSmallerOrEqualValue(cutoffDate) &
         _db.remoteAssetEntity.ownerId.equals(userId) &
         _db.remoteAssetEntity.deletedAt.isNull();
+
+    if (CurrentPlatform.isIOS) {
+      whereClause =
+          whereClause &
+          (_db.localAssetEntity.playbackStyle.equalsValue(AssetPlaybackStyle.livePhoto).not() |
+              _db.remoteAssetEntity.livePhotoVideoId.isNotNull());
+    }
 
     // Exclude assets that are in iOS shared albums
     whereClause = whereClause & _db.localAssetEntity.id.isNotInQuery(iosSharedAlbumAssets);
@@ -209,14 +232,21 @@ class LocalAssetRepository extends DatabaseAccessor<Drift> with $LocalAssetRepos
 
     query.where(whereClause);
 
-    final rows = await query.get();
-    final assets = rows.map((row) => row.readTable(_db.localAssetEntity).toDto()).toList();
-    final totalBytes = rows.fold<int>(0, (sum, row) {
-      final fileSize = row.readTableOrNull(_db.remoteExifEntity)?.fileSize;
-      return sum + (fileSize ?? 0);
-    });
+    final assets = <String, LocalAsset>{};
+    int totalBytes = 0;
+    for (final row in await query.get()) {
+      final asset = row.readTable(_db.localAssetEntity).toDto();
+      if (assets.containsKey(asset.id)) {
+        continue;
+      }
+      assets[asset.id] = asset;
+      totalBytes += asset.size ?? row.readTableOrNull(_db.remoteExifEntity)?.fileSize ?? 0;
+      if (CurrentPlatform.isIOS) {
+        totalBytes += row.readTableOrNull(motionExif)?.fileSize ?? 0;
+      }
+    }
 
-    return RemovalCandidatesResult(assets: assets, totalBytes: totalBytes);
+    return RemovalCandidatesResult(assets: assets.values.toList(), totalBytes: totalBytes);
   }
 
   Future<void> reconcileHashesFromCloudId() async {

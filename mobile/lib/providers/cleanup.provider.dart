@@ -4,6 +4,7 @@ import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:immich_mobile/constants/enums.dart';
 import 'package:immich_mobile/domain/models/asset/base_asset.model.dart';
+import 'package:immich_mobile/infrastructure/repositories/local_asset.repository.dart';
 import 'package:immich_mobile/infrastructure/repositories/settings.repository.dart';
 import 'package:immich_mobile/providers/infrastructure/settings.provider.dart';
 import 'package:immich_mobile/providers/user.provider.dart';
@@ -24,6 +25,26 @@ abstract class CleanupState with _$CleanupState {
     @Default({}) Set<String> keepAlbumIds,
   }) = _CleanupState;
 }
+
+final reclaimableAssetsProvider = FutureProvider.autoDispose<RemovalCandidatesResult>((ref) async {
+  final userId = ref.watch(currentUserProvider.select((user) => user?.id));
+  if (userId == null) {
+    return const RemovalCandidatesResult(assets: [], totalBytes: 0);
+  }
+
+  final (keepMediaType, keepFavorites, keepAlbumIds) = ref.watch(
+    cleanupProvider.select((state) => (state.keepMediaType, state.keepFavorites, state.keepAlbumIds)),
+  );
+  return ref
+      .watch(cleanupServiceProvider)
+      .getRemovalCandidates(
+        userId,
+        DateTime.now(),
+        keepMediaType: keepMediaType,
+        keepFavorites: keepFavorites,
+        keepAlbumIds: keepAlbumIds,
+      );
+});
 
 final cleanupProvider = StateNotifierProvider<CleanupNotifier, CleanupState>((ref) {
   return CleanupNotifier(
@@ -139,21 +160,12 @@ class CleanupNotifier extends StateNotifier<CleanupState> {
     }
   }
 
-  Future<int> deleteAssets() async {
-    if (state.assetsToDelete.isEmpty) {
-      return 0;
-    }
-
+  Future<CleanupResult> deleteAssets(List<LocalAsset> assets) async {
     state = state.copyWith(isDeleting: true);
     try {
-      final deletedCount = await _cleanupService.deleteLocalAssets(state.assetsToDelete.map((a) => a.id).toList());
-
+      return await _cleanupService.deleteBackedUpAssets(assets);
+    } finally {
       state = state.copyWith(assetsToDelete: [], isDeleting: false);
-
-      return deletedCount;
-    } catch (e) {
-      state = state.copyWith(isDeleting: false);
-      rethrow;
     }
   }
 

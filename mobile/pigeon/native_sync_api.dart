@@ -158,5 +158,8 @@ abstract class NativeSyncApi {
   bool restoreFromTrashById(String mediaId, int type);
 
   @TaskQueue(type: TaskQueueType.serialBackgroundThread)
+  List<String> getDeletableAssetIds(List<String> assetIds);
+
+  @TaskQueue(type: TaskQueueType.serialBackgroundThread)
   List<CloudIdResult> getCloudIdForAssetIds(List<String> assetIds);
 }

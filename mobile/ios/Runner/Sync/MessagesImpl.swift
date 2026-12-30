@@ -444,6 +444,16 @@ class NativeSyncApiImpl: ImmichPlugin, NativeSyncApi, FlutterPlugin {
     completion(.success(false))
   }
   
+  func getDeletableAssetIds(assetIds: [String]) throws -> [String] {
+    var deletableIds: [String] = []
+    PHAsset.fetchAssets(withLocalIdentifiers: assetIds, options: nil).enumerateObjects { asset, _, _ in
+      if asset.canPerform(.delete) {
+        deletableIds.append(asset.localIdentifier)
+      }
+    }
+    return deletableIds
+  }
+
   private func getAssetsFromAlbum(in album: PHAssetCollection, options: PHFetchOptions) -> PHFetchResult<PHAsset> {
     // Ensure to actually getting all assets for the Recents album
     if (album.assetCollectionSubtype == .smartAlbumUserLibrary) {

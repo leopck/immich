@@ -56,6 +56,8 @@ class AssetMediaRepository {
     return PhotoManager.editor.deleteWithIds(ids);
   }
 
+  Future<List<String>> getDeletableIds(List<String> ids) => _nativeSyncApi.getDeletableAssetIds(ids);
+
   Future<bool> _restoreFromTrashById(String mediaId, int type) async {
     try {
       return await _nativeSyncApi.restoreFromTrashById(mediaId, type);
