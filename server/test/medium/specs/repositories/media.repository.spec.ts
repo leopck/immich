@@ -35,7 +35,7 @@ describe(MediaRepository.name, () => {
   const frameOf = async (path: string) => {
     const input = resolve(testAssetsDir, path);
     const { videoStreams, format } = await sut.probe(input);
-    const config = ThumbnailConfig.create(defaults.ffmpeg);
+    const config = ThumbnailConfig.forVideo(defaults.ffmpeg);
     const frame = await sut.getVideoFrame(
       input,
       config.getCommand(TranscodeTarget.Video, videoStreams[0], undefined, format),

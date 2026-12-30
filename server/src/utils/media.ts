@@ -31,7 +31,7 @@ import type {
   VideoTuning,
 } from 'src/types.js';
 
-export const isVideoRotated = (videoStream: VideoStreamInfo): boolean => Math.abs(videoStream.rotation) === 90;
+export const isVideoRotated = (videoStream: VideoStreamInfo): boolean => Math.abs(videoStream.rotation) % 180 === 90;
 
 // whether the video is portrait once its rotation is applied
 export const isVideoVertical = (videoStream: VideoStreamInfo): boolean =>
@@ -518,18 +518,73 @@ export class BaseHWConfig extends BaseConfig {
   }
 }
 
+const SUPPORTED_INTEL_HW_THUMBNAIL_PIXEL_FORMATS: Record<string, true> = {
+  yuv420p: true,
+  yuvj420p: true,
+  nv12: true,
+  yuv422p: true,
+  yuvj422p: true,
+  yuyv422: true,
+  uyvy422: true,
+};
+
+const SUPPORTED_INTEL_HW_THUMBNAIL_COLOR_MATRICES: ReadonlySet<ColorMatrix> = new Set([
+  ColorMatrix.Bt709,
+  ColorMatrix.Reserved,
+  ColorMatrix.Bt470Bg,
+  ColorMatrix.Smpte170M,
+  ColorMatrix.Bt2020Nc,
+]);
+
+const SUPPORTED_INTEL_HW_THUMBNAIL_CODECS: Record<string, true> = {
+  h264: true,
+  hevc: true,
+  vp8: true,
+  vp9: true,
+  av1: true,
+  mpeg2video: true,
+  vc1: true,
+  mjpeg: true,
+};
+
+const hasDriDevice = ({ preferredHwDevice }: ConfigFFmpegDto, { dri }: VideoInterfaces) =>
+  preferredHwDevice === 'auto'
+    ? dri.some((device) => device.startsWith('renderD') || device.startsWith('card'))
+    : dri.includes(preferredHwDevice.replace('/dev/dri/', ''));
+
+export interface ThumbnailConfigOptions {
+  interfaces: VideoInterfaces;
+  previewSize?: number;
+  videoStream?: VideoStreamInfo;
+}
+
 export class ThumbnailConfig extends BaseConfig {
-  static create(config: ConfigFFmpegDto): VideoCodecSWConfig {
+  static forVideo(config: ConfigFFmpegDto, options?: ThumbnailConfigOptions): ThumbnailConfig {
+    const videoStream = options?.videoStream;
+    const isHdrOrDolbyVision =
+      videoStream !== undefined &&
+      (videoStream.dvBlSignalCompatibilityId === DvSignalCompatibility.None ||
+        videoStream.colorTransfer === ColorTransfer.Smpte2084 ||
+        videoStream.colorTransfer === ColorTransfer.AribStdB67);
+    if (
+      videoStream &&
+      config.accelDecode &&
+      (config.accel === TranscodeHardwareAcceleration.Qsv || config.accel === TranscodeHardwareAcceleration.Vaapi) &&
+      videoStream.codecName !== null &&
+      SUPPORTED_INTEL_HW_THUMBNAIL_CODECS[videoStream.codecName] &&
+      SUPPORTED_INTEL_HW_THUMBNAIL_PIXEL_FORMATS[videoStream.pixelFormat] &&
+      SUPPORTED_INTEL_HW_THUMBNAIL_COLOR_MATRICES.has(videoStream.colorMatrix) &&
+      !isHdrOrDolbyVision &&
+      hasDriDevice(config, options.interfaces)
+    ) {
+      return config.accel === TranscodeHardwareAcceleration.Qsv
+        ? new QsvThumbnailConfig(config, new QsvHwDecodeConfig(config, options.interfaces), options.previewSize)
+        : new VaapiThumbnailConfig(config, new VaapiHwDecodeConfig(config, options.interfaces), options.previewSize);
+    }
     return new ThumbnailConfig(config);
   }
 
-  getBaseInputOptions(videoStream: VideoStreamInfo, format?: VideoFormat): string[] {
-    // skip_frame nointra skips all frames for some MPEG-TS files. Look at ffmpeg tickets 7950 and 7895 for more details.
-    const options =
-      format?.formatName === 'mpegts'
-        ? ['-sws_flags', 'accurate_rnd+full_chroma_int']
-        : ['-skip_frame', 'nointra', '-sws_flags', 'accurate_rnd+full_chroma_int'];
-
+  protected getMetadataOverrideOptions(videoStream: VideoStreamInfo): string[] {
     const metadataOverrides = [];
     if (videoStream.colorPrimaries === ColorPrimaries.Reserved) {
       metadataOverrides.push('colour_primaries=1');
@@ -543,16 +598,22 @@ export class ThumbnailConfig extends BaseConfig {
       metadataOverrides.push('transfer_characteristics=1');
     }
 
-    if (metadataOverrides.length > 0) {
-      // workaround for https://fftrac-bg.ffmpeg.org/ticket/11020
-      options.push(`-bsf:${videoStream.index}`, `${videoStream.codecName}_metadata=${metadataOverrides.join(':')}`);
+    if (metadataOverrides.length === 0) {
+      return [];
     }
 
+    return [`-bsf:${videoStream.index}`, `${videoStream.codecName}_metadata=${metadataOverrides.join(':')}`];
+  }
+
+  getBaseInputOptions(videoStream: VideoStreamInfo, format?: VideoFormat): string[] {
+    const options =
+      format?.formatName === 'mpegts'
+        ? ['-sws_flags', 'accurate_rnd+full_chroma_int']
+        : ['-skip_frame', 'nointra', '-sws_flags', 'accurate_rnd+full_chroma_int'];
+    options.push(...this.getMetadataOverrideOptions(videoStream));
     return options;
   }
 
-  // The first frame, which playback starts on, as an uncompressed 16-bit PNG. Its cICP chunk keeps the frame's light,
-  // so the image pipeline makes HDR previews from it as it does from photos.
   getBaseOutputOptions() {
     return ['-frames:v', '1', '-c:v', 'png', '-compression_level', '0', '-f', 'image2pipe'];
   }
@@ -560,7 +621,6 @@ export class ThumbnailConfig extends BaseConfig {
   getFilterOptions(videoStream: VideoStreamInfo): string[] {
     const filters = [];
     if (videoStream.dvBlSignalCompatibilityId === DvSignalCompatibility.None) {
-      // Without a base layer of its own, the frame needs Dolby Vision's reshaping, which tonemapx applies.
       filters.push('tonemapx=tonemap=none:p=bt2020:t=smpte2084:m=bt2020:r=pc:format=yuv420p10le');
     }
     filters.push('scale=flags=accurate_rnd+full_chroma_int:out_range=pc', 'format=rgb48be');
@@ -577,6 +637,67 @@ export class ThumbnailConfig extends BaseConfig {
 
   eligibleForTwoPass() {
     return false;
+  }
+}
+
+abstract class IntelHwThumbnailConfig extends ThumbnailConfig {
+  constructor(
+    config: ConfigFFmpegDto,
+    protected readonly decoder: QsvHwDecodeConfig | VaapiHwDecodeConfig,
+    protected readonly previewSize?: number,
+  ) {
+    super(config);
+  }
+
+  getBaseInputOptions(videoStream: VideoStreamInfo, format?: VideoFormat): string[] {
+    return [
+      ...this.decoder.getBaseInputOptions(),
+      ...(format?.formatName === 'mpegts' ? [] : ['-skip_frame', 'nointra']),
+      ...this.getMetadataOverrideOptions(videoStream),
+    ];
+  }
+
+  protected getThumbnailOutputDimensions(videoStream: VideoStreamInfo): { width: number; height: number } | undefined {
+    if (!this.previewSize || this.previewSize <= 0) {
+      return undefined;
+    }
+    const shorterEdge = Math.min(videoStream.width, videoStream.height);
+    if (shorterEdge <= this.previewSize) {
+      return undefined;
+    }
+    const target = this.previewSize % 2 === 0 ? this.previewSize : this.previewSize - 1;
+    if (target <= 0) {
+      return undefined;
+    }
+    return getOutputSize(videoStream, target);
+  }
+}
+
+export class QsvThumbnailConfig extends IntelHwThumbnailConfig {
+  getFilterOptions(videoStream: VideoStreamInfo): string[] {
+    const filters = this.decoder.getTranspose(videoStream, 'vpp_qsv=transpose');
+    const dimensions = this.getThumbnailOutputDimensions(videoStream);
+    if (dimensions) {
+      filters.push(`vpp_qsv=w=${dimensions.width}:h=${dimensions.height}:scale_mode=hq:format=bgra:out_range=pc`);
+    } else {
+      filters.push('vpp_qsv=format=bgra:out_range=pc');
+    }
+    filters.push('hwdownload', 'format=bgra');
+    return filters;
+  }
+}
+
+export class VaapiThumbnailConfig extends IntelHwThumbnailConfig {
+  getFilterOptions(videoStream: VideoStreamInfo): string[] {
+    const filters = this.decoder.getTranspose(videoStream, 'transpose_vaapi=dir');
+    const dimensions = this.getThumbnailOutputDimensions(videoStream);
+    if (dimensions) {
+      filters.push(`scale_vaapi=w=${dimensions.width}:h=${dimensions.height}:mode=hq:format=bgra:out_range=pc`);
+    } else {
+      filters.push('scale_vaapi=mode=hq:format=bgra:out_range=pc');
+    }
+    filters.push('hwdownload', 'format=bgra');
+    return filters;
   }
 }
 

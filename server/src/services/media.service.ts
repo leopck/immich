@@ -29,10 +29,12 @@ import { EmbeddedImage } from 'src/repositories/media.repository.js';
 import { BaseService } from 'src/services/base.service.js';
 import type {
   AudioStreamInfo,
+  Bitmap,
   GenerateThumbnailOptions,
   ImageDimensions,
   JobItem,
   JobOf,
+  TranscodeCommand,
   VideoFormat,
   VideoInterfaces,
   VideoStreamInfo,
@@ -520,13 +522,36 @@ export class MediaService extends BaseService {
     });
     this.storageCore.ensureFolders(previewFile.path);
 
-    const command = ThumbnailConfig.create(ffmpeg).getCommand(TranscodeTarget.Video, videoStream, undefined, format);
-    const frame = await this.mediaRepository.getVideoFrame(asset.originalPath, command);
-    using bitmap = await this.mediaRepository.decodeImage(frame, {
-      profile: image.colorspace,
-      strict: process.env.IMMICH_PROCESS_INVALID_IMAGES !== 'true',
-      size: image.preview.size,
+    const thumbnailConfig = ThumbnailConfig.forVideo(ffmpeg, {
+      interfaces: this.videoInterfaces,
+      previewSize: image.preview.size,
+      videoStream,
     });
+    const command = thumbnailConfig.getCommand(TranscodeTarget.Video, videoStream, undefined, format);
+    const decodeFrame = async (transcodeCommand: TranscodeCommand): Promise<Bitmap> => {
+      const frame = await this.mediaRepository.getVideoFrame(asset.originalPath, transcodeCommand);
+      return this.mediaRepository.decodeImage(frame, {
+        profile: image.colorspace,
+        strict: process.env.IMMICH_PROCESS_INVALID_IMAGES !== 'true',
+        size: image.preview.size,
+      });
+    };
+    let bitmap: Bitmap;
+    try {
+      bitmap = await decodeFrame(command);
+    } catch (error: unknown) {
+      if (thumbnailConfig.constructor === ThumbnailConfig) {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `Hardware-accelerated thumbnail generation failed for asset ${asset.id}, falling back to software: ${message}`,
+      );
+      bitmap = await decodeFrame(
+        ThumbnailConfig.forVideo(ffmpeg).getCommand(TranscodeTarget.Video, videoStream, undefined, format),
+      );
+    }
+    using decoded = bitmap;
 
     const thumbnailOptions = {
       ...image.thumbnail,
@@ -536,9 +561,9 @@ export class MediaService extends BaseService {
     };
     const previewOptions = { ...image.preview, edits: [], progressive: !!image.preview.progressive, decodingTier: 0 };
     const [thumbhash] = await Promise.all([
-      this.mediaRepository.generateThumbhash(bitmap, {}),
-      this.mediaRepository.generateThumbnail(bitmap, thumbnailOptions, thumbnailFile.path),
-      this.mediaRepository.generateThumbnail(bitmap, previewOptions, previewFile.path),
+      this.mediaRepository.generateThumbhash(decoded, {}),
+      this.mediaRepository.generateThumbnail(decoded, thumbnailOptions, thumbnailFile.path),
+      this.mediaRepository.generateThumbnail(decoded, previewOptions, previewFile.path),
     ]);
 
     return {
