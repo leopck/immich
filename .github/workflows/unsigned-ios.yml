@@ -71,7 +71,7 @@ jobs:
         working-directory: mobile
         run: |
           set -euo pipefail
-          udid=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          udid=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries | sort_by(.key)[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last.udid')
           mise exec -- flutter build ios --simulator --debug --config-only
           cd ios
           mise exec -- xcodebuild test -workspace Runner.xcworkspace -scheme Runner -configuration Debug \
